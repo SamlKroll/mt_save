@@ -88,6 +88,7 @@ local SCHEMAS = {
 ---@field template UUserWidget|nil a real slot used as visual reference
 ---@field reported boolean whether the "grid found" line was already printed
 ---@field templateCaption string|nil last known caption of a vanilla slot
+---@field emptyStyle table|nil caption colour/opacity captured from an empty vanilla slot
 
 local Config = nil
 local entries = {}       -- [address] = entry
@@ -199,6 +200,34 @@ local function findTemplateSlot(entry)
   return nil
 end
 
+---A vanilla slot the mod never touched: used both as the source of the
+---caption text and (when it is currently empty) as the reference for how an
+---empty slot must look. Once the player has items, slot 1 may be full, so the
+---first *empty* vanilla slot is preferred and the first vanilla slot is the
+---fallback. Ours are excluded by address.
+---@param entry MTEISlotEntry
+---@param wantEmpty boolean|nil prefer a slot that currently shows no item
+---@return UUserWidget|nil
+local function findVanillaSlot(entry, wantEmpty)
+  local children = Widgets.childCount(entry.wrapBox) or 0
+  local first = nil
+  for index = 0, children - 1 do
+    local child = Widgets.childAt(entry.wrapBox, index)
+    if child ~= nil then
+      local address = Widgets.addressOf(child)
+      if address ~= nil and not entry.cloneSet[address] then
+        if first == nil then
+          first = child
+        end
+        if wantEmpty and Widgets.slotIsEmpty(child) then
+          return child
+        end
+      end
+    end
+  end
+  return first
+end
+
 ---Class used for clones: the class of a real slot if one exists, else the
 ---window's own SlotWidgetClass property.
 ---@param entry MTEISlotEntry
@@ -298,6 +327,44 @@ local function mount(entry, widget)
   return true
 end
 
+---Paints one of our slots like a real empty vanilla slot.
+---
+---Two parts: the slot's *style* (the caption's colour/opacity - this is what
+---makes "Item" dim in EmptySlots) and, when the class exposes it, the slot state
+---the blueprint binds to. The style is captured once from the first vanilla
+---slot that is actually empty and then replayed on every pass, because the game
+---repaints its grid on each inventory change and would otherwise drift back.
+---@param entry MTEISlotEntry
+---@param clone UUserWidget
+---@return boolean applied
+local function mirrorFromVanilla(entry, clone)
+  local reference = findVanillaSlot(entry, true)
+  if reference == nil then
+    return false
+  end
+  if entry.emptyStyle == nil then
+    local style = Widgets.captureEmptyStyle(reference)
+    if style ~= nil then
+      entry.emptyStyle = style
+      Log.info("%s: empty-slot caption style captured from %s (colour=%s opacity=%s)",
+        entry.schema.label, tostring(style.source), tostring(style.colour ~= nil),
+        tostring(style.opacity))
+    end
+  end
+  if entry.emptyStyle ~= nil then
+    Widgets.applySlotStyle(clone, entry.emptyStyle)
+  end
+  -- State fields are read fresh, not cached: the reference slot can become
+  -- full and then empty again between passes.
+  Widgets.mirrorSlotState(clone, reference)
+  -- Opt-in: point the clone at a real slot so the game's drop handler accepts
+  -- a drag there. No new capacity - see Config.Interactive and the docs.
+  if getConfig().AliasSlotInfo then
+    Widgets.aliasSlotState(clone, reference)
+  end
+  return entry.emptyStyle ~= nil
+end
+
 ---Creates and mounts one extra slot.
 ---@param entry MTEISlotEntry
 ---@return boolean
@@ -325,6 +392,11 @@ local function addExtraSlot(entry)
         -- painted like the slot it was cloned from. Blank it so the extras look
         -- like empty slots instead of copies of somebody else's items.
         Widgets.clearSlotContents(clone)
+        -- Hiding the painting is not enough: the game styles the caption from
+        -- the slot's own state, so a fresh clone draws "Item" bright white
+        -- while a real empty slot draws it dimmed. Copy that state from a
+        -- vanilla empty slot instead of inventing a colour.
+        mirrorFromVanilla(entry, clone)
       end
       if not getConfig().Interactive then
         makeInert(clone)
@@ -404,6 +476,9 @@ local function syncEntry(entry, reason)
     for _, clone in ipairs(entry.clones) do
       if Widgets.isAlive(clone) then
         Widgets.clearSlotContents(clone)
+        -- The game repaints slots on every inventory change, and the caption's
+        -- "empty" styling is part of that pass; re-apply the reference look.
+        mirrorFromVanilla(entry, clone)
       end
     end
   end
@@ -681,10 +756,16 @@ function Inventory.dumpState()
           pcall(function()
             text = child.SlotTypeText:GetText():ToString()
           end)
-          Log.info("    child[%d] %s caption=%s", index, Widgets.fullName(child),
-            tostring(text))
+          local empty = Widgets.slotIsEmpty(child)
+          local opacity = Widgets.readField(
+            Widgets.readField(child, "SlotTypeText"), "RenderOpacity")
+          Log.info("    child[%d] %s caption=%s empty=%s label opacity=%s",
+            index, Widgets.fullName(child), tostring(text), tostring(empty),
+            tostring(opacity))
         end
       end
+      Log.info("    empty-slot style: %s", entry.emptyStyle ~= nil
+        and ("captured from " .. tostring(entry.emptyStyle.source)) or "not captured yet")
     end
   end
   if seen == 0 then

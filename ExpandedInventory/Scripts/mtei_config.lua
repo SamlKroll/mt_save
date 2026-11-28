@@ -22,6 +22,12 @@ Config.ExtraSlots = 5
 ---run on these widgets with no inventory index behind them.
 Config.Interactive = false
 
+---Point the extras at a real inventory slot (`SlotInfo.Accessor`/`SlotIndex`) so
+---they accept drops. This does NOT create capacity: a drop into an extra slot
+---lands in the real slot it points at, i.e. it behaves like a copy of slot 1..5.
+---Off by default, because that is usually more confusing than useful.
+Config.AliasSlotInfo = false
+
 ---Add extras to the big inventory window (W_CompositeInventory - the one with
 ---the "ITEM" header, opened with I).
 Config.WatchCompositeInventory = true

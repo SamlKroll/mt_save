@@ -344,6 +344,204 @@ function Widgets.captionFText(template)
   return nil
 end
 
+-- Slot classes whose label state we can read back. Everything here is
+-- best-effort: a field a future build renamed simply yields nil and is skipped.
+local SLOT_STATE_FIELDS = { "ItemKey", "NumStack", "Key", "NumItems", "bIsEmpty" }
+
+---String form of an FName/string/whatever a property returned.
+---@param value any
+---@return string|nil
+function Widgets.nameOf(value)
+  if value == nil then
+    return nil
+  end
+  if type(value) == "string" then
+    return value
+  end
+  local ok, name = pcall(function()
+    return value:ToString()
+  end)
+  if ok and type(name) == "string" then
+    return name
+  end
+  return nil
+end
+
+---Is this slot currently showing no item?
+---
+---An item slot keeps its state in `SlotInfo` (FMTCompositeInventorySlotInfo:
+---Accessor/SlotIndex/ItemKey/NumStack). Reading it is what separates a slot
+---the game has filled from one it left empty - and only the latter is a valid
+---reference for how an empty slot must look.
+---@param slot UUserWidget|nil
+---@return boolean
+function Widgets.slotIsEmpty(slot)
+  if not Widgets.isAlive(slot) then
+    return false
+  end
+  local info = Widgets.readField(slot, "SlotInfo")
+  if info ~= nil then
+    local key = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
+    if key ~= nil and key ~= "" and key ~= "None" then
+      return false
+    end
+    local stack = Widgets.readField(info, "NumStack")
+    if type(stack) == "number" and stack > 0 and key == nil then
+      return false
+    end
+    if key ~= nil or type(stack) == "number" then
+      return true
+    end
+  end
+  -- No SlotInfo on this class: fall back to the preview being hidden.
+  local preview = Widgets.readField(slot, "ItemWidget")
+  if not Widgets.isAlive(preview) then
+    return true
+  end
+  local ok, visibility = pcall(function()
+    return preview.Visibility
+  end)
+  return ok and type(visibility) == "number" and
+    (visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN)
+end
+
+---Reads the "this slot is empty" look off a real vanilla slot.
+---
+---The caption of a vanilla slot is dimmed while the slot holds no item - that
+---is the slot's own styling, done with the label's colour and/or opacity, and
+---it is exactly what a clone does not get: our widgets are not in the game's
+---`ItemSlotWidgets` array, so its refresh pass never runs on them and they keep
+---the bright default. Instead of hardcoding a grey, the real value is read here
+---and replayed onto the clones (see `applySlotStyle`).
+---@param reference UUserWidget|nil a vanilla slot that is currently empty
+---@return table|nil style { colour=any|nil, opacity=number|nil, text=FText|nil }
+function Widgets.captureEmptyStyle(reference)
+  if not Widgets.isAlive(reference) then
+    return nil
+  end
+  local style = {}
+  local label = Widgets.readField(reference, "SlotTypeText")
+  if Widgets.isAlive(label) then
+    style.colour = Widgets.readField(label, "ColorAndOpacity")
+    local opacity = Widgets.readField(label, "RenderOpacity")
+    if type(opacity) == "number" then
+      style.opacity = opacity
+    end
+    style.text = Widgets.captionFText(reference)
+  end
+  -- The slot's own RenderOpacity is deliberately NOT copied: the game animates
+  -- it (slots fade in), so replaying a mid-animation value would freeze a
+  -- half-transparent extra slot. Only the label's styling is stable.
+  if style.colour == nil and style.opacity == nil then
+    return nil
+  end
+  style.source = Widgets.fullName(reference)
+  return style
+end
+
+---Replays a style captured by `captureEmptyStyle` onto one of our slots.
+---@param clone UUserWidget|nil
+---@param style table|nil
+---@return boolean applied
+function Widgets.applySlotStyle(clone, style)
+  if not Widgets.isAlive(clone) or style == nil then
+    return false
+  end
+  local applied = false
+  local label = Widgets.readField(clone, "SlotTypeText")
+  if Widgets.isAlive(label) then
+    if style.colour ~= nil then
+      local ok = pcall(function()
+        label:SetColorAndOpacity(style.colour)
+      end)
+      applied = applied or ok
+    end
+    if style.opacity ~= nil then
+      local ok = pcall(function()
+        label:SetRenderOpacity(style.opacity)
+      end)
+      applied = applied or ok
+    end
+    if style.text ~= nil then
+      pcall(function()
+        label:SetText(style.text)
+      end)
+    end
+  end
+  return applied
+end
+
+---Points a clone's `SlotInfo` at a real inventory slot (its Accessor and its
+---SlotIndex). The game's native drop/hover code works off that struct, so an
+---aliased clone behaves like the slot it points at: dropping onto it performs a
+---move to that real slot. It does NOT add capacity - there are still five
+---indices - which is exactly why this is off by default.
+---@param clone UUserWidget|nil
+---@param reference UUserWidget|nil a vanilla slot to point at
+---@return boolean aliased
+function Widgets.aliasSlotState(clone, reference)
+  if not Widgets.isAlive(clone) or not Widgets.isAlive(reference) then
+    return false
+  end
+  local cloneInfo = Widgets.readField(clone, "SlotInfo")
+  local referenceInfo = Widgets.readField(reference, "SlotInfo")
+  if cloneInfo == nil or referenceInfo == nil then
+    return false
+  end
+  local aliased = false
+  local accessor = Widgets.readField(referenceInfo, "Accessor")
+  if accessor ~= nil then
+    local ok = pcall(function()
+      cloneInfo.Accessor = accessor
+    end)
+    aliased = aliased or ok
+  end
+  local index = Widgets.readField(referenceInfo, "SlotIndex")
+  if type(index) == "number" then
+    local ok = pcall(function()
+      cloneInfo.SlotIndex = index
+    end)
+    aliased = aliased or ok
+  end
+  return aliased
+end
+
+---Copies the state fields of an empty vanilla slot onto a clone (SlotInfo and
+---same-named properties). Only useful on classes whose bindings re-run for the
+---clone; the visual half is `applySlotStyle`.
+---@param clone UUserWidget|nil
+---@param reference UUserWidget|nil
+---@return boolean mirrored
+function Widgets.mirrorSlotState(clone, reference)
+  if not Widgets.isAlive(clone) or not Widgets.isAlive(reference) then
+    return false
+  end
+  local mirrored = false
+  local cloneInfo = Widgets.readField(clone, "SlotInfo")
+  local referenceInfo = Widgets.readField(reference, "SlotInfo")
+  if cloneInfo ~= nil and referenceInfo ~= nil then
+    for _, fieldName in ipairs(SLOT_STATE_FIELDS) do
+      local value = Widgets.readField(referenceInfo, fieldName)
+      if value ~= nil then
+        local ok = pcall(function()
+          cloneInfo[fieldName] = value
+        end)
+        mirrored = mirrored or ok
+      end
+    end
+  end
+  for _, fieldName in ipairs(SLOT_STATE_FIELDS) do
+    local value = Widgets.readField(reference, fieldName)
+    if value ~= nil then
+      local ok = pcall(function()
+        clone[fieldName] = value
+      end)
+      mirrored = mirrored or ok
+    end
+  end
+  return mirrored
+end
+
 ---Hides the item preview inside a slot widget, so a freshly created clone
 ---looks like an empty slot instead of repeating whatever the template slot
 ---happened to be showing (a cloned widget runs the game's own Construct graph,

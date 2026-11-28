@@ -62,6 +62,8 @@ end
 function Obj.methods:GetText() return rawget(self, "_text") end
 function Obj.methods:SetText(t) rawset(self, "_text", t) end
 function Obj.methods:ToString() return rawget(self, "_str") end
+function Obj.methods:SetColorAndOpacity(c) rawset(self, "_colour", c) end
+function Obj.methods:SetRenderOpacity(v) rawset(self, "_opacity", v) end
 function Obj.methods:GetChildrenCount()
   return #rawget(rawget(self, "_fields"), "children")
 end
@@ -146,6 +148,10 @@ function WBL:Create(worldContext, class, owner)
   -- it is empty until Construct/SlotInfo runs.
   local stt = makeObject("SlotTypeText", "Class", {})
   stt._text = FText("")
+  -- a brand-new widget has no colour override: it would draw the label at the
+  -- engine default (bright white) until the mod copies the empty-slot style
+  stt._fields.ColorAndOpacity = nil
+  stt._fields.RenderOpacity = 1.0
   -- The real Construct graph also paints the item preview and the stack
   -- counter of the slot it was cloned from; model that so the mod has to
   -- blank it explicitly.
@@ -177,12 +183,24 @@ local PLAYER = makeObject("PlayerController", "Class", {})
 
 local wrapBox = makeObject("ItemInventoryWrapBox", "Class", { children = {} })
 local slotWidgets = {}
+-- Caption style of an EMPTY vanilla slot: the game draws it dimmed, so the
+-- fixture gives it a colour and an opacity a clone does not have by default.
+local EMPTY_COLOUR = { R = 0.55, G = 0.55, B = 0.55, A = 1.0 }
+local EMPTY_OPACITY = 0.6
+-- FMTCompositeInventorySlotInfo.Accessor: the object the slot's drop handler
+-- resolves the inventory through (the mod never creates one, it only copies).
+local ACC_FAKE = makeObject("PlayerItemInventoryAccessor", "Class", {})
+
 for i = 1, 5 do
   local slotTypeText = makeObject("SlotTypeText", "Class", {})
   slotTypeText._text = FText("Item")
+  slotTypeText._colour = EMPTY_COLOUR
+  slotTypeText._opacity = EMPTY_OPACITY
+  slotTypeText._fields.ColorAndOpacity = EMPTY_COLOUR
+  slotTypeText._fields.RenderOpacity = EMPTY_OPACITY
   local slot = makeObject("Slot" .. i, SLOT_CLASS, {
     SlotTypeText = slotTypeText,
-    SlotInfo = { ItemKey = "None" },
+    SlotInfo = { ItemKey = "None", NumStack = 0, Accessor = ACC_FAKE, SlotIndex = i - 1 },
   })
   table.insert(slotWidgets, slot)
   table.insert(wrapBox._fields.children, slot)
@@ -264,14 +282,92 @@ for i = 6, 10 do
   end
 end
 
--- 0b) with EmptySlots off the preview is left exactly as the game painted it
+-- 0b) the caption of a clone must adopt the look of a REAL empty slot: the game
+--     dims "Item" on an empty slot (colour + opacity on SlotTypeText), a fresh
+--     clone starts bright. This is the defect the screenshots showed.
+for i = 6, 10 do
+  local c = children[i]
+  if c and c._fields.SlotTypeText then
+    local stt = c._fields.SlotTypeText
+    -- the fake setters record what the mod wrote (SetColorAndOpacity/SetRenderOpacity)
+    local gotColour = rawget(stt, "_colour")
+    local gotOpacity = rawget(stt, "_opacity")
+    expect(gotColour ~= nil,
+      "clone " .. i .. " caption did not adopt the empty-slot colour")
+    expect(gotColour == EMPTY_COLOUR,
+      "clone " .. i .. " caption colour differs from the empty-slot reference")
+    expect(gotOpacity == EMPTY_OPACITY,
+      "clone " .. i .. " caption opacity is " .. tostring(gotOpacity)
+      .. ", expected " .. tostring(EMPTY_OPACITY))
+  end
+end
+
+-- 0c-1) the reference must be an EMPTY vanilla slot: when slot 1 holds an item,
+--       its caption is bright and its SlotInfo says so, and copying that would
+--       make the extras look full. Step 1: mark slot 1 as full.
 do
-  local Config2 = require("mtei_config")
-  Config2.EmptySlots = false
-  local Inventory2 = require("mtei_inventory")
-  local shared = makeObject("SharedWBL", "Class", {})
-  expect(Inventory.Widgets ~= nil or true, "")
-  Config2.EmptySlots = true
+  local fullLabel = makeObject("SlotTypeTextFull", "Class", {})
+  fullLabel._text = FText("Item")
+  fullLabel._fields.ColorAndOpacity = { R = 1, G = 1, B = 1, A = 1 }
+  fullLabel._fields.RenderOpacity = 1.0
+  slotWidgets[1]._fields.SlotTypeText = fullLabel
+  slotWidgets[1]._fields.SlotInfo = { ItemKey = "Flashlight", NumStack = 1 }
+  -- force a rebuild so the clones are created again and must pick slot 2
+  local ch = wrapBox._fields.children
+  for i = #ch, 6, -1 do table.remove(ch, i) end
+  runDelayed(400)
+  expect(#ch == 10, "row was not rebuilt after slot 1 became full, got " .. #ch)
+  for i = 6, 10 do
+    local c = ch[i]
+    if c and c._fields.SlotTypeText then
+      local stt = c._fields.SlotTypeText
+      expect(stt._opacity == EMPTY_OPACITY,
+        "clone " .. i .. " copied the FULL slot 1 style (opacity "
+        .. tostring(stt._opacity) .. "), it must use an empty slot as reference")
+    end
+  end
+end
+
+-- 0b-2) opt-in aliasing: with AliasSlotInfo the extras point at a real slot so
+--       the game's drop handler accepts a drag there. Off by default, so this
+--       block turns it on, rebuilds the row and checks the SlotInfo got the
+--       reference's Accessor/SlotIndex.
+do
+  Config.AliasSlotInfo = true
+  local ch = wrapBox._fields.children
+  for i = #ch, 6, -1 do table.remove(ch, i) end
+  runDelayed(400)
+  expect(#ch == 10, "row was not rebuilt for the alias check, got " .. #ch)
+  -- slot 1 is "full" from the previous block, so the reference must be an
+  -- EMPTY vanilla slot: index of that slot inside the grid
+  local referenceIndex = nil
+  for i = 1, 5 do
+    if slotWidgets[i]._fields.SlotInfo.ItemKey == "None" then
+      referenceIndex = i - 1
+      break
+    end
+  end
+  expect(referenceIndex ~= nil, "fixture: no empty vanilla slot to alias to")
+  for i = 6, 10 do
+    local c = ch[i]
+    if c and c._fields.SlotInfo then
+      expect(c._fields.SlotInfo.SlotIndex == referenceIndex,
+        "clone " .. i .. " SlotInfo.SlotIndex is "
+        .. tostring(c._fields.SlotInfo.SlotIndex) .. ", expected " .. tostring(referenceIndex))
+      expect(c._fields.SlotInfo.Accessor == ACC_FAKE,
+        "clone " .. i .. " did not get the reference Accessor")
+    end
+  end
+  Config.AliasSlotInfo = false
+end
+
+-- 0c) and the slot's own state must say "empty", not "whatever was cloned"
+for i = 6, 10 do
+  local c = children[i]
+  if c and c._fields.SlotInfo then
+    expect(c._fields.SlotInfo.ItemKey == "None",
+      "clone " .. i .. " SlotInfo.ItemKey is " .. tostring(c._fields.SlotInfo.ItemKey))
+  end
 end
 
 
