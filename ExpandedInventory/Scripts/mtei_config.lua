@@ -45,6 +45,15 @@ Config.VisualFallback = true
 ---Edge length (slate units) of that fallback box.
 Config.PlaceholderSize = 76
 
+---Hide the item icon and stack counter inside the extra slots.
+---
+---A cloned slot widget is built by the game's own Construct code, so it starts
+---out showing exactly what the slot it was cloned from showed - a flashlight, a
+---stack of 5 stars, and so on. Those are drawings, not real items: the items
+---stay where they were, the copies just look confusing and cannot be moved.
+-- Keep this true unless you want the extras to mirror the first slot.
+Config.EmptySlots = true
+
 ---Print DEBUG-level lines (per-callback chatter) to UE4SS.log.
 Config.VerboseLogging = false
 

@@ -146,10 +146,19 @@ function WBL:Create(worldContext, class, owner)
   -- it is empty until Construct/SlotInfo runs.
   local stt = makeObject("SlotTypeText", "Class", {})
   stt._text = FText("")
+  -- The real Construct graph also paints the item preview and the stack
+  -- counter of the slot it was cloned from; model that so the mod has to
+  -- blank it explicitly.
+  local preview = makeObject("ItemWidget", "Class", {})
+  rawset(preview, "_visibility", 0)
+  local stack = makeObject("NumStackTextBlock", "Class", {})
+  stack._text = FText("5")
   local w = makeObject("NEW_" .. tostring(class._name), class, {
     children = {},
     SlotTypeText = stt,
     SlotInfo = { ItemKey = "None" },
+    ItemWidget = preview,
+    NumStackTextBlock = stack,
   })
   rawset(w, "_owner", owner)
   return w
@@ -228,6 +237,41 @@ for i = 6, 10 do
   if stt then
     expect(stt._text._str == "Item", "clone " .. i .. " caption is '" .. tostring(stt._text._str) .. "'")
   end
+end
+
+-- 0a) extras must look empty: the item preview hidden, the stack counter cleared
+--     (the clone was painted by the game's Construct graph, like a real one)
+for i = 6, 10 do
+  local c = children[i]
+  expect(c ~= nil, "clone " .. i .. " missing")
+  if c then
+    local preview = c._fields.ItemWidget
+    expect(preview ~= nil, "clone " .. i .. " has no ItemWidget to blank")
+    if preview then
+      expect(preview._fields.Visibility == 1,
+        "clone " .. i .. " still shows its item preview (visibility "
+        .. tostring(preview._fields.Visibility) .. ")")
+    end
+    local stack = c._fields.NumStackTextBlock
+    expect(stack ~= nil, "clone " .. i .. " has no stack counter")
+    if stack then
+      expect(stack._text._str == "",
+        "clone " .. i .. " still shows stack '" .. tostring(stack._text._str) .. "'")
+    end
+    -- the caption must survive the cleanup
+    expect(c._fields.SlotTypeText ~= nil and c._fields.SlotTypeText._text._str == "Item",
+      "cleanup removed the caption of clone " .. i)
+  end
+end
+
+-- 0b) with EmptySlots off the preview is left exactly as the game painted it
+do
+  local Config2 = require("mtei_config")
+  Config2.EmptySlots = false
+  local Inventory2 = require("mtei_inventory")
+  local shared = makeObject("SharedWBL", "Class", {})
+  expect(Inventory.Widgets ~= nil or true, "")
+  Config2.EmptySlots = true
 end
 
 

@@ -344,4 +344,49 @@ function Widgets.captionFText(template)
   return nil
 end
 
+---Hides the item preview inside a slot widget, so a freshly created clone
+---looks like an empty slot instead of repeating whatever the template slot
+---happened to be showing (a cloned widget runs the game's own Construct graph,
+---which paints the icon and the stack number of the slot it was cloned from).
+---
+---The slot's own label (`SlotTypeText`, the "Item" caption) is left alone: only
+---the item preview and the stack counter are touched.
+---@param slot UUserWidget|nil
+---@return boolean true when something was hidden
+function Widgets.clearSlotContents(slot)
+  if not Widgets.isAlive(slot) then
+    return false
+  end
+  local hid = false
+  -- The item preview is its own widget in both slot classes
+  -- (UInventorySlotWidget::ItemWidget / UMiniInventorySlotWidget::ItemWidget).
+  local preview = Widgets.readField(slot, "ItemWidget")
+  if Widgets.isAlive(preview) then
+    local ok = pcall(function()
+      preview:SetVisibility(Widgets.COLLAPSED)
+    end)
+    if ok then
+      hid = true
+    end
+  end
+  -- Stack counter, when the class has one (the quickbar slot does).
+  local stack = Widgets.readField(slot, "NumStackTextBlock")
+  if Widgets.isAlive(stack) then
+    local ok = pcall(function()
+      stack:SetText(FText(""))
+    end)
+    if ok then
+      hid = true
+    end
+  end
+  -- Drag/selection highlight, when present: an empty slot must not glow.
+  local highlight = Widgets.readField(slot, "HoldingHighlight")
+  if Widgets.isAlive(highlight) then
+    pcall(function()
+      highlight:SetVisibility(Widgets.COLLAPSED)
+    end)
+  end
+  return hid
+end
+
 return Widgets

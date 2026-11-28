@@ -100,6 +100,15 @@ MTEI_MODULES["mtei_config"] = function()
   ---Edge length (slate units) of that fallback box.
   Config.PlaceholderSize = 76
 
+  ---Hide the item icon and stack counter inside the extra slots.
+  ---
+  ---A cloned slot widget is built by the game's own Construct code, so it starts
+  ---out showing exactly what the slot it was cloned from showed - a flashlight, a
+  ---stack of 5 stars, and so on. Those are drawings, not real items: the items
+  ---stay where they were, the copies just look confusing and cannot be moved.
+  -- Keep this true unless you want the extras to mirror the first slot.
+  Config.EmptySlots = true
+
   ---Print DEBUG-level lines (per-callback chatter) to UE4SS.log.
   Config.VerboseLogging = false
 
@@ -525,6 +534,51 @@ MTEI_MODULES["mtei_widgets"] = function()
       return text
     end
     return nil
+  end
+
+  ---Hides the item preview inside a slot widget, so a freshly created clone
+  ---looks like an empty slot instead of repeating whatever the template slot
+  ---happened to be showing (a cloned widget runs the game's own Construct graph,
+  ---which paints the icon and the stack number of the slot it was cloned from).
+  ---
+  ---The slot's own label (`SlotTypeText`, the "Item" caption) is left alone: only
+  ---the item preview and the stack counter are touched.
+  ---@param slot UUserWidget|nil
+  ---@return boolean true when something was hidden
+  function Widgets.clearSlotContents(slot)
+    if not Widgets.isAlive(slot) then
+      return false
+    end
+    local hid = false
+    -- The item preview is its own widget in both slot classes
+    -- (UInventorySlotWidget::ItemWidget / UMiniInventorySlotWidget::ItemWidget).
+    local preview = Widgets.readField(slot, "ItemWidget")
+    if Widgets.isAlive(preview) then
+      local ok = pcall(function()
+        preview:SetVisibility(Widgets.COLLAPSED)
+      end)
+      if ok then
+        hid = true
+      end
+    end
+    -- Stack counter, when the class has one (the quickbar slot does).
+    local stack = Widgets.readField(slot, "NumStackTextBlock")
+    if Widgets.isAlive(stack) then
+      local ok = pcall(function()
+        stack:SetText(FText(""))
+      end)
+      if ok then
+        hid = true
+      end
+    end
+    -- Drag/selection highlight, when present: an empty slot must not glow.
+    local highlight = Widgets.readField(slot, "HoldingHighlight")
+    if Widgets.isAlive(highlight) then
+      pcall(function()
+        highlight:SetVisibility(Widgets.COLLAPSED)
+      end)
+    end
+    return hid
   end
 
   return Widgets
@@ -976,6 +1030,12 @@ MTEI_MODULES["mtei_inventory"] = function()
         -- label is the same slot-type string on every slot of a grid, so the
         -- template's text is exactly what a fresh slot should show.
         applyCaption(entry, clone, entry.template)
+        if getConfig().EmptySlots then
+          -- The clone runs the game's Construct graph and therefore starts out
+          -- painted like the slot it was cloned from. Blank it so the extras look
+          -- like empty slots instead of copies of somebody else's items.
+          Widgets.clearSlotContents(clone)
+        end
         if not getConfig().Interactive then
           makeInert(clone)
         end
@@ -1048,6 +1108,15 @@ MTEI_MODULES["mtei_inventory"] = function()
     end
     reconcileClones(entry)
     fixCaptions(entry)
+    if getConfig().EmptySlots then
+      -- The game repaints slots whenever the inventory changes and may also
+      -- rebuild them; keep the extras blank on every pass.
+      for _, clone in ipairs(entry.clones) do
+        if Widgets.isAlive(clone) then
+          Widgets.clearSlotContents(clone)
+        end
+      end
+    end
     local mounted = countMountedClones(entry)
     if not entry.reported then
       local vanilla = (Widgets.childCount(entry.wrapBox) or 0) - mounted

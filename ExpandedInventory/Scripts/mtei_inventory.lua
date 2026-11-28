@@ -320,6 +320,12 @@ local function addExtraSlot(entry)
       -- label is the same slot-type string on every slot of a grid, so the
       -- template's text is exactly what a fresh slot should show.
       applyCaption(entry, clone, entry.template)
+      if getConfig().EmptySlots then
+        -- The clone runs the game's Construct graph and therefore starts out
+        -- painted like the slot it was cloned from. Blank it so the extras look
+        -- like empty slots instead of copies of somebody else's items.
+        Widgets.clearSlotContents(clone)
+      end
       if not getConfig().Interactive then
         makeInert(clone)
       end
@@ -392,6 +398,15 @@ local function syncEntry(entry, reason)
   end
   reconcileClones(entry)
   fixCaptions(entry)
+  if getConfig().EmptySlots then
+    -- The game repaints slots whenever the inventory changes and may also
+    -- rebuild them; keep the extras blank on every pass.
+    for _, clone in ipairs(entry.clones) do
+      if Widgets.isAlive(clone) then
+        Widgets.clearSlotContents(clone)
+      end
+    end
+  end
   local mounted = countMountedClones(entry)
   if not entry.reported then
     local vanilla = (Widgets.childCount(entry.wrapBox) or 0) - mounted

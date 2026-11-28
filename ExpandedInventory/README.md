@@ -99,6 +99,7 @@ python3 ExpandedInventory/tools/build_single_file.py
 | `WatchMiniInventory` | `false` | мини-инвентарь |
 | `VisualFallback` | `true` | рисовать простую рамку, если клон слота не создался |
 | `PlaceholderSize` | `76` | размер такой рамки |
+| `EmptySlots` | `true` | гасить иконку и число в доп. слотах (клон наследует картинку шаблона) |
 | `VerboseLogging` | `false` | подробный лог |
 | `GuardIntervalMs` | `1000` | как часто проверять, что дополнительные слоты на месте |
 | `ReactIntervalMs` | `250` | ускоренный интервал, пока пересобирается сетка или открыто окно |
