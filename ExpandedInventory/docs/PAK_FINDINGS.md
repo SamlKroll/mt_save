@@ -96,10 +96,27 @@ MTItemInventory                      (живой инвентарь)
 |---|---|
 | выплаты за работу, экономика | `MotorTown/Content/DataAsset/GameResource` (BalanceTable) |
 | оплата грузов | `MotorTown/Content/DataAsset/Cargos` |
-| число слотов **складов зданий** | `MTBuildingRow.ItemInventory.NumSlots` |
-| число слотов **багажников запчастей** | `VehiclePartRow.ItemInventory.NumSlots` |
-| цена/параметры запчастей | `MotorTown/Content/DataAsset/VehicleParts` |
+| число слотов **складов зданий** | `MotorTown/Content/DataAsset/Buildings` → `MTBuildingRow.ItemInventory.NumSlots` |
+| число слотов **багажников запчастей** | `MotorTown/Content/DataAsset/VehicleParts` → `VehiclePartRow.ItemInventory.NumSlots` |
+| сколько предметов в один слот | `MotorTown/Content/DataAsset/Items/*` → `MTItemRow.MaxStack` (int64) |
 | дома | `MotorTown/Content/DataAsset/Houses` (DataTable `MTHouseRow`) |
+
+Это согласуется с тем, что выложено на Nexus: «Quattro Storage» поднимает
+`MaxStorage` у точек доставки (`MTDeliveryStorageConfig` / `MTDeliveryDemandConfig`),
+«Capitalist Economy — Vehicle Cargo Boost» — вместимость транспорта, «Cargo
+stack» — размеры стопок. Модов, добавляющих слоты **личного** инвентаря, там
+нет — по той же причине.
+
+Таблица предметов — `CompositeDataTable`: у `MotorTown/Content/DataAsset/Items/Items`
+свои строки игнорируются, движок идёт в дочерние таблицы
+(`Items_Etc`, `Items_Furnitures`, …) через `ParentTables`. Поэтому `MaxStack`
+правится в дочерних таблицах, а не в мастере. Это же верно для `Cargos`
+(`Cargos_01`, `Cargos_Deprecated`).
+
+Важно и то, что такие таблицы поставляются **целиком**: pak-подмена заменяет
+`.uasset` и `.uexp` файла, а не отдельную строку. Значит мод на `MaxStack`
+надо заново собирать после каждого патча игры (в игре появляются новые
+предметы), и он конфликтует с другими модами, меняющими ту же таблицу.
 
 ## 5. Если всё же нужен мод на вместимость
 
