@@ -87,6 +87,7 @@ local SCHEMAS = {
 ---@field uncaptioned table[] clones whose SlotTypeText was still empty at creation
 ---@field template UUserWidget|nil a real slot used as visual reference
 ---@field reported boolean whether the "grid found" line was already printed
+---@field templateCaption string|nil last known caption of a vanilla slot
 
 local Config = nil
 local entries = {}       -- [address] = entry
@@ -156,14 +157,11 @@ local function reconcileClones(entry)
   for _, clone in ipairs(entry.clones) do
     if Widgets.isAlive(clone) then
       local address = Widgets.addressOf(clone)
-      if address ~= nil and mountedChildren[address] == clone then
+      -- Still a child of the grid? (The address is the object pointer, so a
+      -- match cannot belong to a different widget while the clone is alive.)
+      if address ~= nil and mountedChildren[address] ~= nil then
         set[address] = true
         table.insert(alive, clone)
-      elseif address ~= nil and mountedChildren[address] ~= nil then
-        -- A different object now lives at the same address (the game reused
-        -- memory for a freshly created vanilla slot): never treat it as ours.
-        Log.debug("%s: address %s now belongs to another widget, forgetting it",
-          entry.schema.label, address)
       end
     end
   end
@@ -225,40 +223,42 @@ local function resolveSlotClass(entry)
   return nil
 end
 
----A template slot counts as empty when its FMTCompositeInventorySlotInfo has no
----item key. For widget kinds without SlotInfo it always counts as empty.
----@param template UUserWidget
----@return boolean
-local function templateIsEmpty(template)
-  local slotInfo = Widgets.readField(template, "SlotInfo")
-  if slotInfo == nil then
-    return true
-  end
-  local key = Widgets.readField(slotInfo, "ItemKey")
-  if key == nil then
-    return true
-  end
-  local text = tostring(key)
-  return text == "" or text == "None" or text == "FName: None"
-end
 
 ---Caption shown in a fresh slot ("Item" / "ITEM").
 ---@param entry MTEISlotEntry
 ---@return string
 local function captionText(entry)
   local template = entry.template or findTemplateSlot(entry)
-  if template ~= nil then
-    local block = Widgets.readField(template, "SlotTypeText")
-    if Widgets.isAlive(block) then
-      local ok, text = pcall(function()
-        return block:GetText():ToString()
-      end)
-      if ok and type(text) == "string" and text ~= "" then
-        return text
-      end
-    end
+  local caption = Widgets.slotCaption(template)
+  if caption ~= nil then
+    return caption
   end
   return "Item"
+end
+
+---Writes the slot-type caption onto a slot: the template's own FText when it
+---has one (already localized by the game), otherwise a literal.
+---@param entry MTEISlotEntry
+---@param widget UWidget
+---@param template UUserWidget|nil
+---@return boolean written
+local function applyCaption(entry, widget, template)
+  if not Widgets.isAlive(widget) then
+    return false
+  end
+  local target = Widgets.readField(widget, "SlotTypeText")
+  if not Widgets.isAlive(target) then
+    return false
+  end
+  local text = Widgets.captionFText(template) or FText(entry.templateCaption or "Item")
+  local ok, err = pcall(function()
+    target:SetText(text)
+  end)
+  if not ok then
+    Log.debug("%s: caption write failed (%s)", entry.schema.label, tostring(err))
+    return false
+  end
+  return true
 end
 
 ---Counts how many of our widgets are currently children of the grid.
@@ -307,14 +307,19 @@ local function addExtraSlot(entry)
     entry.template = template
   end
 
+  entry.templateCaption = captionText(entry)
+
   local slotClass = resolveSlotClass(entry)
   if slotClass ~= nil then
-    local owner = Widgets.getOwningPlayer(entry.widget)
+    local owner = Widgets.guessOwningPlayer(entry.widget)
     local clone, err = Widgets.createUserWidget(entry.widget, slotClass, owner)
     if clone ~= nil then
-      if entry.template ~= nil and templateIsEmpty(entry.template) then
-        Widgets.copySlotCaption(clone, entry.template, captionText(entry))
-      end
+      -- The clone's own label is empty until the grid's refresh pass fills it.
+      -- If that pass only ever runs for the blueprint's own slots (likely: our
+      -- widgets are not in its array), the caption has to be copied here - the
+      -- label is the same slot-type string on every slot of a grid, so the
+      -- template's text is exactly what a fresh slot should show.
+      applyCaption(entry, clone, entry.template)
       if not getConfig().Interactive then
         makeInert(clone)
       end
@@ -359,17 +364,13 @@ local function fixCaptions(entry)
   if #entry.uncaptioned == 0 then
     return
   end
-  local caption = entry.template ~= nil and Widgets.slotCaption(entry.template) or nil
-  caption = caption or captionText(entry)
   local kept = {}
   for _, clone in ipairs(entry.uncaptioned) do
     local address = Widgets.addressOf(clone)
     if Widgets.isAlive(clone) and address ~= nil and entry.cloneSet[address] then
       if Widgets.slotCaption(clone) ~= nil then
         -- the blueprint filled it on its own after all
-      elseif Widgets.copySlotCaption(clone, entry.template, caption) then
-        Log.debug("%s: caption '%s' applied to a clone", entry.schema.label, caption)
-      else
+      elseif not applyCaption(entry, clone, entry.template) then
         table.insert(kept, clone)
       end
     end
@@ -590,28 +591,54 @@ end
 
 ---Last-resort discovery: watch every UserWidget and register the ones that
 ---carry an inventory grid. Installed only when the class-path watchers have
----not seen a window yet, so it costs nothing in the normal case.
+---not seen a window yet.
+---
+---It is deliberately dormant: the callback returns false until the player has
+---opened a menu, because scanning every widget created during world load would
+---cost real frames for nothing.
+---@return boolean installed
 local function installFieldWatcher()
-  if fieldWatcherInstalled or not getConfig().DiscoverByFields then
-    return
+  if fieldWatcherInstalled then
+    return true
+  end
+  if not getConfig().DiscoverByFields then
+    return false
   end
   fieldWatcherInstalled = true
+  local armed = false
+  -- Menus can only exist once a player controller does; that is a cheap
+  -- liveness check the callback can afford on every created widget.
+  local function playerControllerExists()
+    local ok, found = pcall(function()
+      return FindFirstOf("MotorTownPlayerController")
+    end)
+    return ok and Widgets.isAlive(found)
+  end
   local ok, err = pcall(function()
     NotifyOnNewObject("/Script/UMG.UserWidget", function(widget)
+      if not armed then
+        if not playerControllerExists() then
+          return false -- stay subscribed, do nothing
+        end
+        armed = true
+      end
       if not Widgets.isAlive(widget) then
-        return
+        return false
       end
       local schema = schemaForWidget(widget)
       if schema ~= nil then
         registerWindow(widget, schema)
       end
+      return false
     end)
   end)
   if ok then
     Log.info("field-based discovery enabled")
-  else
-    Log.warn("could not install field-based discovery: %s", tostring(err))
+    return true
   end
+  fieldWatcherInstalled = false
+  Log.warn("could not install field-based discovery: %s", tostring(err))
+  return false
 end
 
 ---Dumps what the mod currently sees to UE4SS.log (Ctrl+F10 by default).
@@ -690,15 +717,52 @@ function Inventory.init(config)
   if config.EnableGuardLoop then
     Inventory.startGuardLoop()
   end
-  -- If nothing has been seen after a few seconds, fall back to field-based
-  -- discovery so a renamed class cannot silently disable the mod.
-  Widgets.delayOnGameThread(5000, function()
-    if liveEntryCount() == 0 then
-      installFieldWatcher()
-    else
-      Log.info("inventory windows detected - field-based discovery not needed")
+
+  -- Detect a second copy having been mounted (module reloaded in place, or two
+  -- installs side by side): the next windows would otherwise get 2x extras.
+  local warningDelay = 3000
+  Widgets.delayOnGameThread(warningDelay, function()
+    for _, address in ipairs(order) do
+      local entry = entries[address]
+      if entry ~= nil and Widgets.isAlive(entry.widget) and
+          Widgets.isAlive(entry.wrapBox) then
+        local total = Widgets.childCount(entry.wrapBox) or 0
+        local ours = #entry.clones
+        if ours > 0 and total - ours > getConfig().ExtraSlots then
+          Log.warn("%s: the grid has %d slot(s) but only %d of them belong to this "
+            .. "copy of the mod; another copy of Expanded Inventory seems to be "
+            .. "mounted (duplicate folder or a stale hot reload). Remove the "
+            .. "extra copy.", entry.schema.label, total, ours)
+        end
+      end
     end
   end)
+  -- Field-based discovery is a safety net for a renamed class, not the normal
+  -- path: install it only once the player has actually opened a menu and the
+  -- class-path watchers still saw nothing. Trying at a fixed delay after
+  -- startup would fire before anyone touched the inventory.
+  local function checkDiscovery()
+    if liveEntryCount() > 0 then
+      Log.info("inventory windows detected - field-based discovery not needed")
+      return
+    end
+    if not fieldWatcherInstalled and installFieldWatcher() then
+      -- Give the watcher a moment, then say so if the game still is not
+      -- matching: that is the one case where the log must be explicit.
+      Widgets.delayOnGameThread(20000, function()
+        if liveEntryCount() == 0 then
+          Log.warn("still no inventory window found - open the inventory (I) "
+            .. "and press Ctrl+F10, then report the log")
+        end
+      end)
+    end
+  end
+  -- Retry a few times: NotifyOnNewObject only sees windows created after it
+  -- was installed, and menu windows may be created lazily.
+  local probes = { 8000, 20000, 45000, 90000 }
+  for _, ms in ipairs(probes) do
+    Widgets.delayOnGameThread(ms, checkDiscovery)
+  end
 end
 
 return Inventory

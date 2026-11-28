@@ -232,18 +232,6 @@ function Widgets.arrayLength(array)
 end
 
 ---@param widget UWidget
----@param visibility number ESlateVisibility value
----@return boolean
-function Widgets.setVisibility(widget, visibility)
-  if not Widgets.isAlive(widget) then
-    return false
-  end
-  return (pcall(function()
-    widget:SetVisibility(visibility)
-  end))
-end
-
----@param widget UWidget
 ---@return boolean
 function Widgets.isInViewport(widget)
   if not Widgets.isAlive(widget) then
@@ -270,6 +258,50 @@ function Widgets.getOwningPlayer(widget)
   return nil
 end
 
+---Owning player for a widget: the widget's own value when it has one (the
+---inventory window is a plain UUserWidget, not always owned), otherwise the
+---local player's controller.
+---@param widget UUserWidget
+---@return APlayerController|nil
+function Widgets.guessOwningPlayer(widget)
+  local owner = Widgets.getOwningPlayer(widget)
+  if owner ~= nil then
+    return owner
+  end
+  -- UEHelpers ships with UE4SS but its Lua module is only loaded when the
+  -- shared mod is enabled, so it is used when present and skipped otherwise.
+  if type(UEHelpers) == "table" then
+    local ok, playerController = pcall(function()
+      local gameInstance = UEHelpers.GetGameInstance()
+      if gameInstance == nil or not Widgets.isAlive(gameInstance) then
+        return nil
+      end
+      local players = gameInstance.LocalPlayers
+      if players ~= nil and #players > 0 and players[1] ~= nil then
+        return players[1].PlayerController
+      end
+      return nil
+    end)
+    if ok and Widgets.isAlive(playerController) then
+      return playerController
+    end
+    local okFallback, fallback = pcall(function()
+      return UEHelpers.GetPlayerController()
+    end)
+    if okFallback and Widgets.isAlive(fallback) then
+      return fallback
+    end
+  end
+  -- No UEHelpers: ask the object array for the game's own controller class.
+  local okFind, found = pcall(function()
+    return FindFirstOf("MotorTownPlayerController")
+  end)
+  if okFind and Widgets.isAlive(found) then
+    return found
+  end
+  return nil
+end
+
 ---Reads the caption of a vanilla slot ("Item" / "ITEM"). The block holds the
 ---slot type label, so it is the same string for every slot of one grid.
 ---@param template UUserWidget
@@ -291,45 +323,25 @@ function Widgets.slotCaption(template)
   return nil
 end
 
----Copies the slot type caption from a vanilla slot onto a clone. A freshly
----created widget may not have run the branch that fills its own label, so the
----text (an FText, i.e. already localized) is taken from the template.
----@param clone UUserWidget
----@param template UUserWidget|nil vanilla slot used as the visual reference
----@param fallback string|nil literal to use when the template has no caption
----@return boolean whether a caption was written
-function Widgets.copySlotCaption(clone, template, fallback)
-  if not Widgets.isAlive(clone) then
-    return false
+---The template slot's label as an FText (already localized by the game), or
+---nil when the template has no label yet.
+---@param template UUserWidget|nil
+---@return FText|nil
+function Widgets.captionFText(template)
+  if not Widgets.isAlive(template) then
+    return nil
   end
-  local target = Widgets.readField(clone, "SlotTypeText")
-  if not Widgets.isAlive(target) then
-    return false
+  local block = Widgets.readField(template, "SlotTypeText")
+  if not Widgets.isAlive(block) then
+    return nil
   end
-  local sourceText = nil
-  if Widgets.slotCaption(template) ~= nil then
-    local block = Widgets.readField(template, "SlotTypeText")
-    local ok, text = pcall(function()
-      return block:GetText()
-    end)
-    if ok and text ~= nil then
-      sourceText = text
-    end
-  end
-  if sourceText == nil and (fallback == nil or fallback == "") then
-    return false
-  end
-  local ok, err = pcall(function()
-    if sourceText ~= nil then
-      target:SetText(sourceText)
-    else
-      target:SetText(FText(fallback))
-    end
+  local ok, text = pcall(function()
+    return block:GetText()
   end)
-  if not ok then
-    Log.debug("copySlotCaption: SetText failed (%s)", tostring(err))
+  if ok and text ~= nil then
+    return text
   end
-  return ok
+  return nil
 end
 
 return Widgets

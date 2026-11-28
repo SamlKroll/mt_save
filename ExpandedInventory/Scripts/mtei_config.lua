@@ -33,8 +33,9 @@ Config.WatchSimpleInventory = true
 ---Also extend the mini inventory (W_MiniInventory), if the game uses it.
 Config.WatchMiniInventory = false
 
----If the game's classes cannot be matched by path/name (a future rename), fall
----back to inspecting every created UserWidget for a known slot grid.
+---Safety net for a future game patch that renames the window classes: instead
+---of quietly doing nothing, the mod then starts inspecting every UserWidget for
+---a known slot grid. It only arms after the player has opened a menu.
 Config.DiscoverByFields = true
 
 ---If a real slot widget cannot be cloned, draw a simple box in the same visual

@@ -73,12 +73,22 @@ if Config.EnableDebugDumpKey then
   local function dump()
     Inventory.runOnGameThread("dump", Inventory.dumpState)
   end
+  -- Ctrl+F10 is the documented binding; if the game consumes the modifier and
+  -- UE4SS never fires it, a plain F10 is registered instead.
   local ok, err = pcall(function()
     RegisterKeyBind(Key.F10, { ModifierKey.CONTROL }, dump)
   end)
   if ok then
     Log.info("debug dump is on Ctrl+F10")
   else
-    Log.warn("could not bind Ctrl+F10 (%s); the mod still works", tostring(err))
+    Log.warn("could not bind Ctrl+F10 (%s), trying plain F10", tostring(err))
+    local okPlain, errPlain = pcall(function()
+      RegisterKeyBind(Key.F10, dump)
+    end)
+    if okPlain then
+      Log.info("debug dump is on F10")
+    else
+      Log.warn("could not bind F10 either (%s); the mod still works", tostring(errPlain))
+    end
   end
 end
