@@ -128,6 +128,14 @@ def main() -> int:
         case_roundtrip_bytes(root)
         case_bad_staging(root)
 
+    # The Utility Box patcher has its own suite (synthetic tables, no game
+    # files); run it as part of the pak tool checks.
+    box_test = os.path.join(HERE, "test_utility_box_patch.py")
+    if os.path.isfile(box_test):
+        result = subprocess.run([sys.executable, box_test], capture_output=True, text=True)
+        passed = "UTILITY BOX PATCH CHECKS PASSED" in result.stdout
+        check(passed, "utility box patcher: synthetic tables, frames, guard, pak round-trip")
+
     if failures:
         print(f"\n{len(failures)} CHECK(S) FAILED")
         for message in failures:
