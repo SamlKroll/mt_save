@@ -165,8 +165,32 @@ guard-таймер: 1 с в покое, 250 мс пока открыто окн�
 | подделать `ServerDropItem` для слотов > 5 | сервер валидирует индекс; риск бана/краша без пользы |
 | переиспользовать `ServerSetPartInventory` | это инвентарь детали машины, не игрока |
 | `DuplicateObject` для клонирования слота | функции нет в UE4SS Lua API |
+| упаковать Lua-мод в `_P.pak` | UE4SS не сканирует файлы в `Mods/` и читает `main.lua` через `std::filesystem` — см. раздел 6 |
 
-## 6. Ссылки
+## 6. Почему нет `.pak`-версии
+
+Проверено по исходникам UE4SS (`UE4SSProgram.cpp`, `Mod/LuaMod.cpp`):
+
+| Что | Как есть в коде | Следствие |
+|---|---|---|
+| Поиск модов | `std::filesystem::directory_iterator(Mods)` + `if (!mod_directory.is_directory(ec)) continue;` | `.pak` в `Mods/` не увидит вообще |
+| Активация | наличие `enabled.txt` **внутри** каталога мода | без каталога нет активации |
+| `main.lua` | `m_scripts_path / "main.lua"`, `std::filesystem::exists` | читается из ФС, pak-слой UE не используется |
+| Регистрация Lua-мода | `std::filesystem::exists(sub_directory.path() / "scripts")` | обязателен каталог `Scripts` |
+
+Значит, минимум для Lua-мода — каталог + `enabled.txt`, а внутри уже может
+лежать один файл `Scripts/main.lua`. Это и есть «одним файлом»:
+`ExpandedInventorySingle/` (генерируется `tools/build_single_file.py`).
+Проверяется тем же фейковым окружением (`tools/lua_harness_single.py`).
+
+Pak-путь в этой игре — ассеты/конфиг (`_P.pak`, V11, mount `../../../`,
+пайплайн mt-pak-extract). Lua-скрипт там технически лежит, но загружать его
+некому. Альтернатива, которая в UE действительно «одним файлом», —
+Blueprint-мод (LogicMods + BPModLoader), но он требует UE-редактора, cook под
+версию игры и правки Blueprint-виджета инвентаря; для расширения чужого окна
+это заметно тяжелее и ломается от каждого патча.
+
+## 7. Ссылки
 
 * Дампы SDK: `github.com/ASEAN-Motor-Club/MTDediMod` (`types/`),
   `github.com/xesdoog/MotorTown_Stuff` (`ue4ss/Mods/shared/MT_SDK/`).

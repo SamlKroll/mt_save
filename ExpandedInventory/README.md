@@ -36,10 +36,42 @@
 
 ## Установка
 
+Есть два варианта: обычный (папка со скриптами) и минимальный — **всё одним
+файлом** (два файла: сам мод и пустой маркер). Оба работают одинаково.
+
+### Вариант «одним файлом» (проще всего)
+
+Готовая сборка лежит в `ExpandedInventorySingle/`:
+
+```
+ExpandedInventorySingle/
+├── enabled.txt        # пустой файл-маркер, обязателен
+├── Scripts/main.lua   # весь мод в одном файле (~1520 строк)
+└── README.txt
+```
+
+Скопируйте папку в `Motor Town/Binaries/Win64/ue4ss/Mods/` и переименуйте в
+`ExpandedInventory` — всё. Настройки находятся в том же `main.lua`, сразу
+после шапки, в блоке `mtei_config.lua`.
+
+> Почему не один-единственный файл? UE4SS ищет мод по каталогу и маркеру
+> `enabled.txt` внутри него — это жёсткое требование загрузчика. Два файла
+> (`enabled.txt` + `Scripts/main.lua`) — физический минимум.
+
+Сборку можно повторить из исходников:
+
+```bash
+python3 ExpandedInventory/tools/build_single_file.py
+```
+
+### Обычная установка (модульная)
+
 1. Поставьте **экспериментальную** сборку UE4SS — стабильная v3.0.1 с этой
    игрой не работает. Проверенная сборка: `UE4SS_v3.0.1-1124-gf89f49cf`
    (её же требует мод «Immersive HUD» с Nexus).
-2. Скопируйте папку `ExpandedInventory` целиком в
+2. Скопируйте в `ue4ss/Mods/` **либо** папку `ExpandedInventory` (модульная
+   сборка), **либо** `ExpandedInventorySingle` (одним файлом) — только одну из
+   двух, иначе слоты добавятся дважды. Путь:
    ```
    <Motor Town>/Binaries/Win64/ue4ss/Mods/
    ```
@@ -98,15 +130,56 @@ ExpandedInventory/
 │   ├── INSTALL.ru.md
 │   └── DESIGN.md
 └── tools/
-    └── lua_harness.py           # прогон логики без запуска игры
+    ├── lua_harness.py            # прогон модульной сборки без игры
+    ├── build_single_file.py      # сборка «одним файлом» в ExpandedInventorySingle/
+    └── lua_harness_single.py     # прогон однофайловой сборки
+```
+
+Рядом, в корне репозитория:
+
+```
+ExpandedInventorySingle/          # готовая сборка «одним файлом»
+├── enabled.txt
+├── Scripts/main.lua
+└── README.txt
+ExpandedInventory.zip             # модульная сборка одним архивом
+ExpandedInventorySingle.zip       # однофайловая сборка одним архивом
 ```
 
 Проверить логику без игры:
 
 ```bash
 pip install lupa
-python3 ExpandedInventory/tools/lua_harness.py    # код возврата 0 = всё ок
+python3 ExpandedInventory/tools/build_single_file.py        # пересобрать однофайловую версию
+python3 ExpandedInventory/tools/lua_harness.py              # логика модулей
+python3 ExpandedInventory/tools/lua_harness_single.py       # логика однофайловой сборки
 ```
+
+Оба харнесса должны завершиться кодом 0 (в конце печатают `ALL CHECKS PASSED`
+и `SINGLE-FILE CHECKS PASSED`).
+
+## Почему не `.pak`
+
+Короткий ответ: Lua-мод нельзя упаковать в `.pak` — UE4SS его там не найдёт.
+
+* UE4SS обходит `ue4ss/Mods/` через `std::filesystem::directory_iterator` и
+  **пропускает всё, что не каталог** (`if (!mod_directory.is_directory(ec))
+  continue;` — `UE4SSProgram.cpp`). Файл `Whatever_P.pak` в этой папке просто
+  не будет замечен.
+* `main.lua` читается из обычной ФС (`m_scripts_path / "main.lua"` —
+  `LuaMod.cpp`), мимо pak-слоя UE, поэтому «спрятать» скрипт в pak, который
+  монтирует движок, тоже нельзя.
+* `.pak` для этой игры (UE 5.5) — это ассеты/конфиг: патч-паки `_P.pak` с
+  точкой монтирования `../../../`, собираются `mod_pack` из mt-pak-extract.
+  Положить туда Lua-скрипт можно технически, но загружать его будет некому.
+
+Что реально даёт «один файл» в мире UE: **Blueprint-мод** (LogicMods /
+BPModLoader: `Content/Paks/LogicMods/*_P.pak` с cooked Blueprint для
+`ModActor`). Это другой класс мода: нужен UE-редактор, cook под версию игры и
+пересборка после патчей; к тому же наш сценарий (добавить виджеты в чужое
+окно) требует правки Blueprint-виджета инвентаря, а не отдельного актора.
+Поэтому здесь выбран Lua + UE4SS, а «одним файлом» сделана максимально
+компактная раскладка — `enabled.txt` + один `main.lua`.
 
 ## Совместимость
 

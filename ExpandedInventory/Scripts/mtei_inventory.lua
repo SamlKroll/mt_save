@@ -741,9 +741,13 @@ function Inventory.init(config)
   -- path: install it only once the player has actually opened a menu and the
   -- class-path watchers still saw nothing. Trying at a fixed delay after
   -- startup would fire before anyone touched the inventory.
+  local discoveryReported = false
   local function checkDiscovery()
     if liveEntryCount() > 0 then
-      Log.info("inventory windows detected - field-based discovery not needed")
+      if not discoveryReported then
+        discoveryReported = true
+        Log.info("inventory windows detected - field-based discovery not needed")
+      end
       return
     end
     if not fieldWatcherInstalled and installFieldWatcher() then
