@@ -65,12 +65,35 @@ if errorlevel 1 (
   )
 )
 
+rem --- remember the game folder between runs -------------------------------
+if "%GAME%"=="" if exist "game_path.txt" (
+  for /f "usebackq delims=" %%p in ("game_path.txt") do set GAME=%%p
+)
+
 if "%GAME%"=="" (
+  echo Locating your Motor Town install ...
+  %PY% -c "import sys,extract_tables as E;print('   found: '+', '.join(E.find_all_games()));sys.exit(0 if E.find_all_games() else 1)"
+  if errorlevel 1 goto :askgame
   set FLAGS=--game-auto
 ) else (
   set FLAGS=--game "%GAME%"
 )
+goto :build
 
+:askgame
+echo.
+echo Could not find Motor Town automatically.
+echo In Steam: right-click Motor Town -^> Manage -^> Browse local files.
+echo Copy the path from the address bar and paste it here.
+echo (Tip: drag the folder from Explorer into this window^.)
+echo.
+set /p GAME=Game folder: 
+if "%GAME%"=="" goto :end
+set GAME=%GAME:"=%
+echo %GAME%> game_path.txt
+set FLAGS=--game "%GAME%"
+
+:build
 echo Building UtilityBox%SLOTS%_P.pak ...
 echo.
 %PY% utility_box_patch.py %FLAGS% --slots %SLOTS% %COST% ^
@@ -91,7 +114,9 @@ echo The pak was NOT built. Read the messages above.
 echo.
 echo If it says the part tables could not be located, run this instead and
 echo send the output back:
-echo    %PY% utility_box_patch.py --game-auto --report
+echo    %PY% utility_box_patch.py --game "%GAME%" --report
+echo If the game folder was wrong, delete game_path.txt in this folder and run
+echo this file again.
 
 :end
 echo.

@@ -481,7 +481,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             game = extract_tables.find_game(args.game)
         except SystemExit as error:
-            print(str(error).replace("error: ", "", 1), file=sys.stderr)
+            message = str(error)
+            if message.startswith("error: "):
+                message = message[len("error: "):]
+            print(message, file=sys.stderr)
             return 2
         print(f"reading the part tables from {game} ...")
         if extract_tables.main(["--game", game, "--out", src]) != 0:

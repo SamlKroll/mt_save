@@ -61,57 +61,153 @@ WANTED = (
 
 DEFAULT_GAMES = (
     r"C:/Program Files (x86)/Steam/steamapps/common/Motor Town",
+    r"C:/Program Files/Steam/steamapps/common/Motor Town",
     r"D:/Steam/steamapps/common/Motor Town",
     r"E:/Steam/steamapps/common/Motor Town",
-    r"C:/Program Files/Steam/steamapps/common/Motor Town",
+    r"C:/Games/Steam/steamapps/common/Motor Town",
+)
+
+#: Everything we would like to know about an install, in probe order.
+GAME_MARKERS = (
+    ("MotorTown/Content/Paks", "the game's pak folder"),
 )
 
 
+def _read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def steam_roots_from_registry() -> list[str]:
+    """Steam's own install path, straight from the registry (Windows only)."""
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except ImportError:  # pragma: no cover - non-Windows
+        return []
+    roots: list[str] = []
+    keys = (
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    )
+    for hive, key, value in keys:
+        try:
+            with winreg.OpenKey(hive, key) as handle:
+                path, _type = winreg.QueryValueEx(handle, value)
+        except OSError:
+            continue
+        if path:
+            roots.append(str(path).replace("\\", "/"))
+    return roots
+
+
 def steam_libraries() -> list[str]:
-    """Every Steam library on this machine, from libraryfolders.vdf (best effort)."""
-    candidates = [
+    """Every 'steamapps/common' folder on this machine, best effort.
+
+    Steam keeps the list of library folders in ``steamapps/libraryfolders.vdf``
+    of its *own* install; games are often on a different drive, so reading the
+    registry first matters, and the hard-coded guesses are the last resort.
+    """
+    roots = steam_roots_from_registry() + [
         r"C:/Program Files (x86)/Steam",
         r"C:/Program Files/Steam",
         r"D:/Steam",
         r"E:/Steam",
+        r"C:/Steam",
+        r"D:/Program Files (x86)/Steam",
     ]
-    found: list[str] = []
-    for root in candidates:
+    common: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        key = os.path.normcase(os.path.normpath(path))
+        if key not in seen and os.path.isdir(path):
+            seen.add(key)
+            common.append(path)
+
+    for root in roots:
+        add(os.path.join(root, "steamapps", "common"))
         vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
-        if not os.path.isfile(vdf):
-            if os.path.isdir(os.path.join(root, "steamapps", "common")):
-                found.append(os.path.join(root, "steamapps", "common"))
-            continue
-        try:
-            with open(vdf, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
+        text = _read_text(vdf)
         for line in text.splitlines():
             line = line.strip()
             if not line.startswith('"path"'):
                 continue
-            parts = [p for p in line.split('"') if p not in ("", "path")]
-            if parts:
-                found.append(os.path.join(parts[-1].replace("\\\\", "/"),
-                                          "steamapps", "common"))
+            parts = [piece for piece in line.split('"') if piece not in ("", "path")]
+            if not parts:
+                continue
+            library = parts[-1].replace("\\\\", "/")
+            add(os.path.join(library, "steamapps", "common"))
+
+    # Last resort: a shallow sweep of the usual drives for steamapps/common.
+    if os.name == "nt":
+        for letter in "CDEFGH":
+            add(f"{letter}:/SteamLibrary/steamapps/common")
+            add(f"{letter}:/Steam/steamapps/common")
+            add(f"{letter}:/Games/Steam/steamapps/common")
+    return common
+
+
+def looks_like_game(path: str) -> bool:
+    return os.path.isdir(os.path.join(path, "MotorTown", "Content", "Paks"))
+
+
+def normalise_game_path(raw: str) -> str:
+    """Accept the install folder, its parent, or .../Content/Paks."""
+    path = raw.strip().strip('"').replace("\\", "/")
+    if not path:
+        return path
+    if path.lower().endswith("/paks"):
+        path = os.path.dirname(os.path.dirname(path))
+    elif os.path.basename(path).lower() == "content":
+        path = os.path.dirname(path)
+    return path
+
+
+def find_all_games() -> list[str]:
+    """Every Motor Town install we can see, with a short reason per hit."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def consider(path: str) -> None:
+        path = normalise_game_path(path)
+        key = os.path.normcase(os.path.normpath(path))
+        if key in seen:
+            return
+        if looks_like_game(path):
+            seen.add(key)
+            found.append(path)
+
+    for base in steam_libraries():
+        consider(os.path.join(base, "Motor Town"))
+    for candidate in DEFAULT_GAMES:
+        consider(candidate)
     return found
 
 
 def find_game(explicit: str | None) -> str:
     if explicit:
-        return explicit
-    for base in steam_libraries():
-        candidate = os.path.join(base, "Motor Town")
-        if os.path.isdir(os.path.join(candidate, "MotorTown", "Content", "Paks")):
-            return candidate
-    for candidate in DEFAULT_GAMES:
-        if os.path.isdir(os.path.join(candidate, "MotorTown", "Content", "Paks")):
-            return candidate
+        path = normalise_game_path(explicit)
+        if not looks_like_game(path):
+            raise SystemExit(
+                f"error: {path} does not contain MotorTown\\Content\\Paks.\n"
+                "       Point --game at the folder that Steam opens with "
+                "'Browse local files' (it holds MotorTown, Engine, "
+                "MotorTown-Win64-Shipping.exe)."
+            )
+        return path
+    for path in find_all_games():
+        return path
     raise SystemExit(
-        "error: could not find a Motor Town install; pass --game with the folder "
-        "that contains MotorTown\\Content\\Paks (Steam: right-click the game > "
-        "Manage > Browse local files)"
+        "error: could not find a Motor Town install automatically.\n"
+        "       Pass it yourself:  --game \"D:\\path\\to\\Motor Town\"\n"
+        "       (Steam: right-click Motor Town > Manage > Browse local files;\n"
+        "        the folder you land in contains MotorTown and Engine)"
     )
 
 
