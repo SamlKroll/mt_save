@@ -183,13 +183,30 @@ BPModLoader: `Content/Paks/LogicMods/*_P.pak` с cooked Blueprint для
 
 ### А можно ли всё-таки модом-паком, без UE4SS?
 
-Сборка `.pak` проверена и лежит в `tools/pakmod/` (см.
-[`docs/PAK_FINDINGS.md`](docs/PAK_FINDINGS.md) — разбор по `.usmap` и по дампу
-сейва). Вывод: **число слотов личного инвентаря в ассетах игры отсутствует**.
-У сохранения игрока и у `MTItemInventory` есть только список предметов, а
-`NumSlots` принадлежит складам зданий и багажникам запчастей. Что pak-мод
-менять может — числа в таблицах: `MaxStack` у предметов (больше вещей в те же
-слоты), `NumSlots` у складов зданий, экономику и параметры запчастей.
+Можно — но не «слоты персонажа», а **слоты от запчастей**. Разбор по `.usmap`,
+дампу сейва и базе игры 0.7.20 лежит в
+[`docs/PAK_FINDINGS.md`](docs/PAK_FINDINGS.md), кратко:
+
+* у самого персонажа числа слотов в ассетах нет (в сейве только список
+  предметов);
+* в игре слоты дают **запчасти категории Utility**: Utility Box - A и - B дают
+  +5 слотов, Utility Box - Small A — +2;
+* это поле `MTVehiclePartItemInventory.NumSlots` в таблице
+  `MotorTown/Content/DataAsset/VehicleParts/UtilityParts` — обычное целое
+  число, и pak-мод его правит штатно.
+
+То есть мод-пак может сделать так, что один Utility Box даёт, скажем, +50
+слотов. Готовые инструменты для последнего шага — в `tools/pakmod/`:
+
+```bash
+# staging с исправленными UtilityParts.uasset / .uexp
+python3 ExpandedInventory/tools/pakmod/build_pak.py staging MyMod_P.pak --content-only
+# MyMod_P.pak -> <Игра>/MotorTown/Content/Paks/
+```
+
+Сами ассеты правятся в UAssetGUI (Windows + .NET): здесь этого шага нет.
+Сборка и проверка пака — `build_pak.py` / `read_pak.py`, регрессия —
+`python3 ExpandedInventory/tools/pakmod/selftest.py`.
 
 ## Совместимость
 
