@@ -183,30 +183,28 @@ BPModLoader: `Content/Paks/LogicMods/*_P.pak` с cooked Blueprint для
 
 ### А можно ли всё-таки модом-паком, без UE4SS?
 
-Можно — но не «слоты персонажа», а **слоты от запчастей**. Разбор по `.usmap`,
-дампу сейва и базе игры 0.7.20 лежит в
-[`docs/PAK_FINDINGS.md`](docs/PAK_FINDINGS.md), кратко:
+Можно, но с оговоркой. Разбор по `.usmap`, дампу сейва и базе игры 0.7.20 —
+в [`docs/PAK_FINDINGS.md`](docs/PAK_FINDINGS.md), кратко:
 
-* у самого персонажа числа слотов в ассетах нет (в сейве только список
-  предметов);
-* в игре слоты дают **запчасти категории Utility**: Utility Box - A и - B дают
-  +5 слотов, Utility Box - Small A — +2;
-* это поле `MTVehiclePartItemInventory.NumSlots` в таблице
-  `MotorTown/Content/DataAsset/VehicleParts/UtilityParts` — обычное целое
-  число, и pak-мод его правит штатно.
+* у **личного** инвентаря числа слотов в ассетах нет: в сейве только список
+  предметов, максимум 5 записей — столько, сколько показывает окно;
+* число слотов есть у **ящика в машине**: Utility Box - A и - B дают 5 мест,
+  Utility Box - Small A — 2. Это `MTVehiclePartItemInventory.NumSlots` в
+  таблице `MotorTown/Content/DataAsset/VehicleParts/UtilityParts`, и pak-мод
+  его правит штатно (5 → 50);
+* на личную вместимость pak-модом влияет только `MaxStack` в таблице
+  предметов: слотов останется пять, но в каждый влезет больше.
 
-То есть мод-пак может сделать так, что один Utility Box даёт, скажем, +50
-слотов. Готовые инструменты для последнего шага — в `tools/pakmod/`:
+Инструменты для сборки — в `tools/pakmod/`. Сами ассеты правятся в UAssetGUI
+(Windows + .NET), этого шага здесь нет; сборка, чтение и проверка пака —
+есть:
 
 ```bash
 # staging с исправленными UtilityParts.uasset / .uexp
 python3 ExpandedInventory/tools/pakmod/build_pak.py staging MyMod_P.pak --content-only
+python3 ExpandedInventory/tools/pakmod/selftest.py   # регрессия самих инструментов
 # MyMod_P.pak -> <Игра>/MotorTown/Content/Paks/
 ```
-
-Сами ассеты правятся в UAssetGUI (Windows + .NET): здесь этого шага нет.
-Сборка и проверка пака — `build_pak.py` / `read_pak.py`, регрессия —
-`python3 ExpandedInventory/tools/pakmod/selftest.py`.
 
 ## Совместимость
 
