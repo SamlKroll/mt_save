@@ -1,0 +1,144 @@
+# Как устроен мод (Expanded Inventory)
+
+Документ фиксирует, что известно об инвентаре Motor Town 0.7.20, почему мод
+сделан именно так и где границы применимости.
+
+## 1. Что есть в игре (по дампам SDK)
+
+Дампы: `MotorTown.lua` и `MotorTown_enums.lua` из `ASEAN-Motor-Club/MTDediMod`
+(ветка `master`), плюс `MT_SDK/W_*.lua` из `xesdoog/MotorTown_Stuff`.
+
+### Окна инвентаря
+
+| Класс Blueprint | Родной класс | Поля сетки |
+|---|---|---|
+| `UW_CompositeInventory_C` | `UMTCompositeInventoryWidget` | `ItemInventoryWrapBox` (`UWrapBox`), `SlotWidgetClass`, `ItemSlotWidgets` (`TArray<UMTCompositeInventorySlotWidget>`) |
+| `UW_Inventory_C` | `UInventoryWidget` | `SlotsWrapBox`, `SlotWidgetClass`, `SlotWidgets` |
+| `UW_MiniInventory_C` | `UMiniInventoryWidget` | `SlotsWrapBox`, `SlotWidgetClass`, `SlotWidgets` |
+
+`UW_CompositeInventory_C` — то самое окно с заголовками `INVENTORY` / `ITEM` /
+`EQUIPMENT`; им управляет `UW_InGameMenu_C` (поле `W_CompositeInventory`).
+
+Слоты:
+
+* `UMTCompositeInventorySlotWidget`: `DragWidgetClass`, `Overlay`,
+  `ItemWidget`, `HoldingHighlight`, `SlotTypeText` (подпись `ITEM`),
+  `SlotInfo` = `FMTCompositeInventorySlotInfo { Accessor, SlotIndex, ItemKey,
+  NumStack }`.
+* `UInventorySlotWidget`: те же поля, кроме `SlotInfo`/`SlotTypeText`.
+
+Данные:
+
+* `FMTItemInventory { Slots : TArray<FMTItemInventorySlot{ Key, NumStack }> }`
+* `FMTSaveGamePlayer { ItemInventory, CouponInventory, EquipmentInventory,
+  QuickbarSlots }`
+* `UMTItemInventoryAccessor` и наследники: `UMTPlayerItemInventoryAccessor`,
+  `UMTPlayerEquipmentInventoryAccessor`, `UMTBuildingItemInventoryAccessor`,
+  `UMTVehiclePartItemInventoryAccessor`.
+
+RPC, которые трогают предметы (все — на `AMotorTownPlayerController`):
+`ServerDropItem(ItemKey, InventorySlotIndex, bOwnItem, Location, Rotation,
+bHoldingItem)`, `ServerPickupItem`, `ServerHoldItem(QuickSlotIndex, ItemKey)`,
+`ServerTrashItem`, `ServerThrowItem`, `ServerSetEquipmentInventory`,
+`ServerSetBuildingInventory`, `ServerSetPartInventory`, `ClientAddItem`,
+`ClientRemoveItemBySlot(ItemKey, QuickSlotIndex)`.
+Личного «добавить слот» RPC нет.
+
+### Чего нет
+
+* нет настройки ёмкости в `EMTUserSettingType` (119 значений) и в
+  `UMTPlayerDataSubsystem` / `UMTSaveGameSubsystem` / `UMTQuickbar`;
+* нет функции вида `ShowInventory` / `ToggleInventory` (окно открывается
+  через `InGameMenu`, клавиша I);
+* нет открытого способа попросить сервер увеличить `FMTItemInventory.Slots`;
+  у building/vehicle-part инвентарей есть `NumSlots`, у личного — нет.
+
+Вывод: **увеличить настоящую ёмкость клиентским модом нельзя**. Максимум —
+сделать сетку визуально больше.
+
+## 2. Что делает мод
+
+```
+NotifyOnNewObject("/Script/MotorTown.MTCompositeInventoryWidget")
+        │  на каждое новое окно
+        ▼
+registerWindow(widget)  ──►  ExecuteWithDelay(0/60/250/750/1500 мс)
+        │                        │
+        │                        ▼
+        │                 syncEntry(): читает ItemInventoryWrapBox,
+        │                 считает детей, находит настоящий слот-шаблон
+        │                        │
+        │                        ▼
+        │                 UWidgetBlueprintLibrary:Create(
+        │                     widget, SlotWidgetClass, OwningPlayer)
+        │                        │
+        │                        ▼
+        │                 SetVisibility(HitTestInvisible)  +  копия подписи
+        │                        │
+        │                        ▼
+        │                 ItemInventoryWrapBox:AddChildToWrapBox(clone)
+        ▼
+guard-таймер (1 с) перепроверяет сетку и добавляет недостающие
+```
+
+Почему так:
+
+* **Клонируем класс настоящего слота, а не собираем свой виджет.** Так
+  получается ровно тот же размер, рамка, шрифт и отступы, что и у ванильных
+  слотов, причём без хардкода координат. `UWidgetBlueprintLibrary:Create`
+  (CDO `/Script/UMG.Default__WidgetBlueprintLibrary`) запускает Construct-граф
+  блюпринта, а `StaticConstructObject` — нет, поэтому для слотов используется
+  именно `Create` (этот приём подтверждён в чужих UE4SS-модах:
+  UniversalConfigManager, Palworld-Undepresso).
+* **Клоны не попадают в `ItemSlotWidgets`.** Игровая логика обновления
+  перебирает этот массив, и нам важно, чтобы она продолжала работать на пяти
+  своих слотах. Наши виджеты — только дети `WrapBox`.
+* **Идентификация по адресу.** Считаем «свои» виджеты по `GetAddress()`, а не
+  по количеству детей: если игра пересобрала сетку, наши исчезнут из списка
+  детей — и guard добавит их заново. Адрес мёртвого объекта проверяется через
+  `IsValid()`, чтобы повторное использование адреса не сбило учёт.
+* **HitTestInvisible.** Виджет рисуется, но не получает мышь, поэтому
+  drag&drop и клики не могут сработать на слоте без индекса в инвентаре
+  (`Config.Interactive = true` снимает это ограничение для экспериментов).
+* **Резервный вариант.** Если клон создать не удалось (например, игра
+  переименовала класс), мод рисует рамку сам: `SizeBox` → `Border` → `TextBlock`
+  с подписью «Item» (`mtei_placeholder.lua`).
+* **Резервный поиск окна.** Если за 5 секунд ни одно окно не найдено, мод
+  подписывается на все `UserWidget` и ищет у них поля `ItemInventoryWrapBox` /
+  `SlotsWrapBox`. Так переименование класса не выключает мод молча.
+
+## 3. Что осталось проверить на живой игре
+
+1. **Какое окно открывает I.** По дампам — `W_CompositeInventory` внутри
+   `W_InGameMenu`. Если окажется, что I открывает `W_Inventory`, мод уже
+   подписан и на него (`WatchSimpleInventory = true`).
+2. **Примет ли `UWidgetBlueprintLibrary:Create` класс слота.** Если вернёт
+   невалидный виджет, в лог уйдёт `clone failed`, и включится запасной
+   вариант с рамкой.
+3. **Переживёт ли клон пересборку сетки.** Guard-цикл проверяет это раз в
+   секунду; в логе видно `re-added N extra slot(s)` (только при
+   `VerboseLogging = true`).
+4. **Отступы в WrapBox.** Клоны добавляются в конец, поэтому оказываются на
+   новой строке, если не влезают. При 5 штатных слотах и 5 добавленных
+   получается ровно два ряда — как на референсе пользователя.
+
+## 4. Отвергнутые варианты
+
+| Вариант | Почему нет |
+|---|---|
+| pak-мод с правкой `W_CompositeInventory` | нужен UAssetAPI + распакованный `.usmap`, а публичного парсера под эту версию нет; правка ассетов ломается с каждым патчем |
+| увеличить `NumSlots` в сейве | у личного инвентаря нет `NumSlots`, сервер пересчитывает инвентарь из `FMTItemInventory.Slots` |
+| подделать `ServerDropItem` для слотов > 5 | сервер валидирует индекс; риск бана/краша без пользы |
+| переиспользовать `ServerSetPartInventory` | это инвентарь детали машины, не игрока |
+| `DuplicateObject` для клонирования слота | функции нет в UE4SS Lua API |
+
+## 5. Ссылки
+
+* Дампы SDK: `github.com/ASEAN-Motor-Club/MTDediMod` (`types/`),
+  `github.com/xesdoog/MotorTown_Stuff` (`ue4ss/Mods/shared/MT_SDK/`).
+* Документация UE4SS: `docs/lua-api.md`, `global-functions/*`,
+  `classes/*` (`github.com/UE4SS-RE/RE-UE4SS`).
+* Приёмы создания виджетов: `Alkeari/UniversalConfigManager-PUBLIC`
+  (`Scripts/widgets.lua`), `tlechien/Palworld-Undepresso-NativeModOptions`
+  (`Scripts/widgets.lua`).
+* Требование к сборке UE4SS: описание мода Immersive HUD (Nexus mod 182).

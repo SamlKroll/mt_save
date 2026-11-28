@@ -1,0 +1,67 @@
+--[[
+  Expanded Inventory (MTEI) - user settings.
+
+  Edit the values below, then restart the game (or reload the mod).
+  Nothing here can break a save: the mod only adds decorative slot widgets to
+  the inventory window, it never writes to the player's inventory data.
+]]
+
+local Config = {}
+
+-- Version string, printed on startup.
+Config.Version = "0.1.0"
+
+---How many extra slots to add to the bottom of the item grid.
+---Set to 0 to disable the mod without removing the folder.
+Config.ExtraSlots = 5
+
+---When false (recommended) the extra slots are identical to vanilla slots but
+---never receive the mouse, so an item can never be dragged into a slot the
+---server does not know about.
+---Set to true only when experimenting: the vanilla drag/drop handlers will then
+---run on these widgets with no inventory index behind them.
+Config.Interactive = false
+
+---Add extras to the big inventory window (W_CompositeInventory - the one with
+---the "ITEM" header, opened with I).
+Config.WatchCompositeInventory = true
+
+---Add extras to the standalone inventory widget (W_Inventory) used by
+---containers and other screens.
+Config.WatchSimpleInventory = true
+
+---Also extend the mini inventory (W_MiniInventory), if the game uses it.
+Config.WatchMiniInventory = false
+
+---If the game's classes cannot be matched by path/name (a future rename), fall
+---back to inspecting every created UserWidget for a known slot grid.
+Config.DiscoverByFields = true
+
+---If a real slot widget cannot be cloned, draw a simple box in the same visual
+---style instead of leaving the row short.
+Config.VisualFallback = true
+
+---Edge length (slate units) of that fallback box.
+Config.PlaceholderSize = 76
+
+---Print DEBUG-level lines (per-callback chatter) to UE4SS.log.
+Config.VerboseLogging = false
+
+---Keep checking open windows so extras come back if the game rebuilds the grid.
+Config.EnableGuardLoop = true
+Config.GuardIntervalMs = 1000
+
+---When the game rebuilds the grid (it does that on inventory changes) the
+---extras are re-added immediately; the next passes then run this often until
+---the grid settles.
+Config.ReactIntervalMs = 250
+
+---Delays (ms) used while waiting for the game to finish building the window.
+---The blueprint builds its slot widgets after the object is constructed, so the
+---first attempt usually comes back empty and is retried.
+Config.RetryDelays = { 0, 60, 250, 750, 1500 }
+
+---Ctrl+F10 in game dumps what the mod currently sees to UE4SS.log.
+Config.EnableDebugDumpKey = true
+
+return Config
