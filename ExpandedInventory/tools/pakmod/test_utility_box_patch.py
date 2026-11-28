@@ -146,6 +146,26 @@ def test_patch_changes_two_rows_only() -> None:
           "patch: boxes -> 20, other parts untouched")
 
 
+def test_tires_share_the_box_price() -> None:
+    """Real VehicleParts0 has tires at $500/10 kg: only the named rows may change."""
+    table_ = collect(
+        [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
+         row(19, 500, 10.0, 4), row(23, 500, 10.0, 4)],
+        ["inventory_01", "inventory_02", "inventory_small_01",
+         "BasicTire_66", "BasicTire_46"])
+    anchors = U.find_anchors([table_])
+    check([a.row.name for a in anchors] == ["inventory_01", "inventory_02",
+                                            "inventory_small_01"],
+          f"names: anchors are {[a.row.name for a in anchors]}")
+    frame = U.detect_frame([table_], anchors)
+    data, result = U.patch_table(table_, frame, 20)
+    check(result.patched_rows == [0, 1],
+          f"names: patched rows {result.patched_rows}, tires must stay 4 slots")
+    after = U.split_rows(data)
+    check([r.i32(len(r) - 28) for r in after] == [20, 20, 2, 4, 4],
+          "names: tires must not be touched by a price match")
+
+
 def test_refuses_foreign_layout() -> None:
     """A table where the shared frame is not a slot count must be refused."""
     boxes = collect(
@@ -232,8 +252,9 @@ def test_pak_roundtrip() -> None:
 
 def main() -> int:
     for test in (test_split, test_header_off_by_one, test_frame_detection,
-                 test_patch_changes_two_rows_only, test_refuses_foreign_layout,
-                 test_cost_override, test_pak_roundtrip):
+                 test_patch_changes_two_rows_only, test_tires_share_the_box_price,
+                 test_refuses_foreign_layout, test_cost_override,
+                 test_pak_roundtrip):
         print(f"- {test.__name__}")
         test()
     if FAILURES:
