@@ -200,17 +200,24 @@ local function findTemplateSlot(entry)
   return nil
 end
 
----A vanilla slot the mod never touched: used both as the source of the
----caption text and (when it is currently empty) as the reference for how an
----empty slot must look. Once the player has items, slot 1 may be full, so the
----first *empty* vanilla slot is preferred and the first vanilla slot is the
----fallback. Ours are excluded by address.
+---A vanilla slot the mod never touched: the source of the caption text and,
+---when it currently shows no item, the reference for how an empty slot looks.
+---Ours are excluded by address.
+---
+---Two passes on purpose:
+---  1. a slot whose item preview is *drawn as empty* - the strongest signal,
+---     and the only one available in game (`SlotInfo` is not readable there);
+---  2. the first vanilla slot, but only when its state really says "empty".
+---A full slot is never returned for `wantEmpty`: copying its bright caption
+---onto the extras is exactly the defect this lookup exists to avoid.
 ---@param entry MTEISlotEntry
----@param wantEmpty boolean|nil prefer a slot that currently shows no item
+---@param wantEmpty boolean|nil look for a slot that currently shows no item
 ---@return UUserWidget|nil
 local function findVanillaSlot(entry, wantEmpty)
   local children = Widgets.childCount(entry.wrapBox) or 0
   local first = nil
+  local hiddenPreview = nil
+  local stateEmpty = nil
   for index = 0, children - 1 do
     local child = Widgets.childAt(entry.wrapBox, index)
     if child ~= nil then
@@ -219,13 +226,21 @@ local function findVanillaSlot(entry, wantEmpty)
         if first == nil then
           first = child
         end
-        if wantEmpty and Widgets.slotIsEmpty(child) then
-          return child
+        if wantEmpty and hiddenPreview == nil and
+            Widgets.slotPreviewHidden(child) == true then
+          hiddenPreview = child
+        end
+        if wantEmpty and stateEmpty == nil and Widgets.slotIsEmpty(child) and
+            Widgets.slotItemState(child) ~= nil then
+          stateEmpty = child
         end
       end
     end
   end
-  return first
+  if not wantEmpty then
+    return first
+  end
+  return hiddenPreview or stateEmpty or nil
 end
 
 ---Class used for clones: the class of a real slot if one exists, else the
@@ -329,40 +344,66 @@ end
 
 ---Paints one of our slots like a real empty vanilla slot.
 ---
----Two parts: the slot's *style* (the caption's colour/opacity - this is what
----makes "Item" dim in EmptySlots) and, when the class exposes it, the slot state
----the blueprint binds to. The style is captured once from the first vanilla
----slot that is actually empty and then replayed on every pass, because the game
----repaints its grid on each inventory change and would otherwise drift back.
+---Two parts: the caption's *style* (the colour/opacity that makes "Item" dim on
+---an empty slot) and, when the class exposes it, the slot state the blueprint
+---binds to. The style is re-read from a vanilla empty slot on every pass - not
+---cached - because the game applies its own dimming asynchronously: a capture
+---taken at the moment the window was first seen got opacity 1.0 (the dimming
+---had not run yet), and caching that made the extras stay bright forever.
 ---@param entry MTEISlotEntry
 ---@param clone UUserWidget
 ---@return boolean applied
 local function mirrorFromVanilla(entry, clone)
   local reference = findVanillaSlot(entry, true)
   if reference == nil then
+    if not entry.noReferenceLogged then
+      entry.noReferenceLogged = true
+      Log.info("%s: no empty vanilla slot to take the caption style from " ..
+        "(every slot holds an item) - extras keep the default look until one " ..
+        "slot frees up", entry.schema.label)
+    end
     return false
   end
-  if entry.emptyStyle == nil then
-    local style = Widgets.captureEmptyStyle(reference)
-    if style ~= nil then
+  entry.noReferenceLogged = nil
+
+  -- Manual override wins: it is the escape hatch for a build that exposes
+  -- neither the label's colour nor its opacity.
+  local style = Widgets.manualStyle(getConfig().CaptionTint, getConfig().CaptionOpacity)
+  local origin = "Config.CaptionTint"
+  if style == nil then
+    style = Widgets.captureEmptyStyle(reference)
+    origin = "game"
+  end
+
+  local applied = false
+  if style ~= nil then
+    applied = Widgets.applySlotStyle(clone, style)
+    -- Log once, and again whenever the values change (e.g. the game's own
+    -- dimming lands a frame after the slots are built).
+    local signature = tostring(style.opacity) .. Widgets.colourToString(style.colour)
+    if entry.styleSignature ~= signature then
+      entry.styleSignature = signature
       entry.emptyStyle = style
-      Log.info("%s: empty-slot caption style captured from %s (colour=%s opacity=%s)",
-        entry.schema.label, tostring(style.source), tostring(style.colour ~= nil),
-        tostring(style.opacity))
+      Log.info("%s: caption style from %s: colour=%s opacity=%s%s",
+        entry.schema.label, origin, Widgets.colourToString(style.colour),
+        tostring(style.opacity),
+        Widgets.styleIsNeutral(style)
+          and " (looks like the widget default - if the extras stay bright, " ..
+            "set Config.CaptionTint)" or "")
+      Log.info("%s: reference slot %s", entry.schema.label,
+        Widgets.describeSlot(reference))
     end
   end
-  if entry.emptyStyle ~= nil then
-    Widgets.applySlotStyle(clone, entry.emptyStyle)
-  end
-  -- State fields are read fresh, not cached: the reference slot can become
-  -- full and then empty again between passes.
+
+  -- State fields are read fresh too: the reference can become full and then
+  -- empty again between passes.
   Widgets.mirrorSlotState(clone, reference)
   -- Opt-in: point the clone at a real slot so the game's drop handler accepts
-  -- a drag there. No new capacity - see Config.Interactive and the docs.
+  -- a drag there. No new capacity - see Config.AliasSlotInfo and the docs.
   if getConfig().AliasSlotInfo then
     Widgets.aliasSlotState(clone, reference)
   end
-  return entry.emptyStyle ~= nil
+  return applied
 end
 
 ---Creates and mounts one extra slot.

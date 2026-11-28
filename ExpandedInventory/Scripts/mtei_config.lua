@@ -22,6 +22,19 @@ Config.ExtraSlots = 5
 ---run on these widgets with no inventory index behind them.
 Config.Interactive = false
 
+---Manual override for the extra slots' caption colour and opacity.
+---
+---The mod copies the look of a real empty vanilla slot, and on the current game
+---build that works: the log shows the game dimming its own labels (colour and
+---opacity) a frame after the slots are built. If a future build exposes nothing
+---readable, set these by hand - values are linear FLinearColor components, the
+---same numbers the Unreal editor shows, e.g. a grey of 0.55 with opacity 0.6
+---for a muted caption.
+---Set CaptionTint = nil to go back to copying the game's own values.
+Config.CaptionTint = nil
+---Render opacity applied together with CaptionTint (nil = leave untouched).
+Config.CaptionOpacity = nil
+
 ---Point the extras at a real inventory slot (`SlotInfo.Accessor`/`SlotIndex`) so
 ---they accept drops. This does NOT create capacity: a drop into an extra slot
 ---lands in the real slot it points at, i.e. it behaves like a copy of slot 1..5.

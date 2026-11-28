@@ -77,6 +77,19 @@ MTEI_MODULES["mtei_config"] = function()
   ---run on these widgets with no inventory index behind them.
   Config.Interactive = false
 
+  ---Manual override for the extra slots' caption colour and opacity.
+  ---
+  ---The mod copies the look of a real empty vanilla slot, and on the current game
+  ---build that works: the log shows the game dimming its own labels (colour and
+  ---opacity) a frame after the slots are built. If a future build exposes nothing
+  ---readable, set these by hand - values are linear FLinearColor components, the
+  ---same numbers the Unreal editor shows, e.g. a grey of 0.55 with opacity 0.6
+  ---for a muted caption.
+  ---Set CaptionTint = nil to go back to copying the game's own values.
+  Config.CaptionTint = nil
+  ---Render opacity applied together with CaptionTint (nil = leave untouched).
+  Config.CaptionOpacity = nil
+
   ---Point the extras at a real inventory slot (`SlotInfo.Accessor`/`SlotIndex`) so
   ---they accept drops. This does NOT create capacity: a drop into an extra slot
   ---lands in the real slot it points at, i.e. it behaves like a copy of slot 1..5.
@@ -565,33 +578,55 @@ MTEI_MODULES["mtei_widgets"] = function()
     return nil
   end
 
+  ---Reads the item key a slot currently shows. Two shapes exist in the SDK:
+  ---`SlotInfo` (FMTCompositeInventorySlotInfo: Accessor/SlotIndex/ItemKey/NumStack)
+  ---and, on some builds, the same pair directly on the slot widget.
+  ---@param slot UUserWidget|nil
+  ---@return string|nil key raw name ("None" when empty), nil when unknown
+  ---@return number|nil stack
+  function Widgets.slotItemState(slot)
+    if not Widgets.isAlive(slot) then
+      return nil, nil
+    end
+    local info = Widgets.readField(slot, "SlotInfo")
+    if info ~= nil then
+      local key = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
+      local stack = Widgets.readField(info, "NumStack")
+      if key ~= nil or type(stack) == "number" then
+        return key, type(stack) == "number" and stack or nil
+      end
+    end
+    local key = Widgets.nameOf(Widgets.readField(slot, "ItemKey"))
+    local stack = Widgets.readField(slot, "NumStack")
+    if key ~= nil or type(stack) == "number" then
+      return key, type(stack) == "number" and stack or nil
+    end
+    return nil, nil
+  end
+
   ---Is this slot currently showing no item?
   ---
-  ---An item slot keeps its state in `SlotInfo` (FMTCompositeInventorySlotInfo:
-  ---Accessor/SlotIndex/ItemKey/NumStack). Reading it is what separates a slot
-  ---the game has filled from one it left empty - and only the latter is a valid
-  ---reference for how an empty slot must look.
+  ---Three independent signals, because no single one is present everywhere:
+  ---  * `SlotInfo.ItemKey` (the native composite slot) - "None" when empty;
+  ---  * the item preview widget being hidden/collapsed (what an empty slot does);
+  ---  * the stack counter reading 0/absent.
   ---@param slot UUserWidget|nil
   ---@return boolean
   function Widgets.slotIsEmpty(slot)
     if not Widgets.isAlive(slot) then
       return false
     end
-    local info = Widgets.readField(slot, "SlotInfo")
-    if info ~= nil then
-      local key = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
-      if key ~= nil and key ~= "" and key ~= "None" then
-        return false
-      end
-      local stack = Widgets.readField(info, "NumStack")
-      if type(stack) == "number" and stack > 0 and key == nil then
-        return false
-      end
-      if key ~= nil or type(stack) == "number" then
-        return true
-      end
+    local key, stack = Widgets.slotItemState(slot)
+    if key ~= nil and key ~= "" and key ~= "None" then
+      return false
     end
-    -- No SlotInfo on this class: fall back to the preview being hidden.
+    if type(stack) == "number" and stack > 0 then
+      return false
+    end
+    if key ~= nil or type(stack) == "number" then
+      return true
+    end
+    -- No state fields on this class: fall back to the preview being hidden.
     local preview = Widgets.readField(slot, "ItemWidget")
     if not Widgets.isAlive(preview) then
       return true
@@ -599,8 +634,72 @@ MTEI_MODULES["mtei_widgets"] = function()
     local ok, visibility = pcall(function()
       return preview.Visibility
     end)
-    return ok and type(visibility) == "number" and
-      (visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN)
+    if ok and type(visibility) == "number" and
+        (visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN) then
+      return true
+    end
+    return false
+  end
+
+  ---Is the item preview inside this slot currently invisible?
+  ---
+  ---This is the strongest "the slot is empty" signal available: an empty slot
+  ---collapses (or hides) its ItemWidget, a filled one shows it. In game this was
+  ---the only signal: `SlotInfo` is not exposed to UE4SS on the composite slot, so
+  ---both keys and stack read back as nil.
+  ---@param slot UUserWidget|nil
+  ---@return boolean|nil true/false when the preview exists, nil when there is none
+  function Widgets.slotPreviewHidden(slot)
+    local preview = Widgets.readField(slot, "ItemWidget")
+    if not Widgets.isAlive(preview) then
+      return nil
+    end
+    local ok, visibility = pcall(function()
+      return preview.Visibility
+    end)
+    if not ok or type(visibility) ~= "number" then
+      return nil
+    end
+    return visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN
+  end
+
+  ---Symptom dump for the log: what the mod can actually read off one slot.
+  ---Answers "why was that slot taken as the empty reference?".
+  ---@param slot UUserWidget|nil
+  ---@return string
+  function Widgets.describeSlot(slot)
+    if not Widgets.isAlive(slot) then
+      return "<invalid>"
+    end
+    local parts = {}
+    local info = Widgets.readField(slot, "SlotInfo")
+    parts[#parts + 1] = "SlotInfo=" .. (info ~= nil and "yes" or "no")
+    if info ~= nil then
+      local infoKey = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
+      local infoStack = Widgets.readField(info, "NumStack")
+      local infoIndex = Widgets.readField(info, "SlotIndex")
+      parts[#parts + 1] = "infoKey=" .. tostring(infoKey)
+      parts[#parts + 1] = "infoStack=" .. tostring(infoStack)
+      parts[#parts + 1] = "infoIndex=" .. tostring(infoIndex)
+    end
+    local key, stack = Widgets.slotItemState(slot)
+    parts[#parts + 1] = "key=" .. tostring(key)
+    parts[#parts + 1] = "stack=" .. tostring(stack)
+    parts[#parts + 1] = "previewHidden=" .. tostring(Widgets.slotPreviewHidden(slot))
+    local label = Widgets.readField(slot, "SlotTypeText")
+    if Widgets.isAlive(label) then
+      local opacity = Widgets.readField(label, "RenderOpacity")
+      local colour = Widgets.readField(label, "ColorAndOpacity")
+      parts[#parts + 1] = "labelOpacity=" .. tostring(opacity)
+      local r, g, b, a = nil, nil, nil, nil
+      if type(colour) == "table" then
+        r, g, b, a = colour.R, colour.G, colour.B, colour.A
+      end
+      parts[#parts + 1] = string.format("labelColour=(%s,%s,%s,%s)",
+        tostring(r), tostring(g), tostring(b), tostring(a))
+    end
+    parts[#parts + 1] = "empty=" .. tostring(Widgets.slotIsEmpty(slot))
+    return table.concat(parts, " ")
   end
 
   ---Reads the "this slot is empty" look off a real vanilla slot.
@@ -634,6 +733,61 @@ MTEI_MODULES["mtei_widgets"] = function()
       return nil
     end
     style.source = Widgets.fullName(reference)
+    return style
+  end
+
+  ---"r,g,b,a" for a captured FLinearColor, "nil" when it could not be read.
+  ---@param colour any
+  ---@return string
+  function Widgets.colourToString(colour)
+    if type(colour) ~= "table" then
+      return "nil"
+    end
+    return string.format("(%.2f,%.2f,%.2f,%.2f)", tonumber(colour.R) or -1,
+      tonumber(colour.G) or -1, tonumber(colour.B) or -1, tonumber(colour.A) or -1)
+  end
+
+  ---True when a captured style still looks like the widget's untouched default
+  ---(opaque white label). Everything the game does to mark a slot as empty
+  ---(a grey tint, a lower opacity) makes this false.
+  ---@param style table|nil
+  ---@return boolean
+  function Widgets.styleIsNeutral(style)
+    if style == nil then
+      return true
+    end
+    local opaque = style.opacity == nil or math.abs(style.opacity - 1.0) < 0.01
+    local white = true
+    if type(style.colour) == "table" then
+      local r = tonumber(style.colour.R) or 0
+      local g = tonumber(style.colour.G) or 0
+      local b = tonumber(style.colour.B) or 0
+      local a = tonumber(style.colour.A) or 1
+      white = math.abs(r - 1) < 0.02 and math.abs(g - 1) < 0.02 and
+        math.abs(b - 1) < 0.02 and math.abs(a - 1) < 0.02
+    end
+    return opaque and white
+  end
+
+  ---Optional manual override of the empty caption style (Config.CaptionTint).
+  ---Used when the game exposes nothing readable on its own slots. Values are
+  ---linear FLinearColor components, the same numbers the engine shows in the
+  ---editor.
+  ---@param tint table|nil { R, G, B, A } - nil/absent disables the override
+  ---@param opacity number|nil render opacity for the label
+  ---@return table|nil style
+  function Widgets.manualStyle(tint, opacity)
+    if type(tint) ~= "table" then
+      return nil
+    end
+    local style = {
+      colour = { R = tonumber(tint.R) or 1, G = tonumber(tint.G) or 1,
+        B = tonumber(tint.B) or 1, A = tonumber(tint.A) or 1 },
+      source = "Config.CaptionTint",
+    }
+    if type(opacity) == "number" then
+      style.opacity = opacity
+    end
     return style
   end
 
@@ -1114,17 +1268,24 @@ MTEI_MODULES["mtei_inventory"] = function()
     return nil
   end
 
-  ---A vanilla slot the mod never touched: used both as the source of the
-  ---caption text and (when it is currently empty) as the reference for how an
-  ---empty slot must look. Once the player has items, slot 1 may be full, so the
-  ---first *empty* vanilla slot is preferred and the first vanilla slot is the
-  ---fallback. Ours are excluded by address.
+  ---A vanilla slot the mod never touched: the source of the caption text and,
+  ---when it currently shows no item, the reference for how an empty slot looks.
+  ---Ours are excluded by address.
+  ---
+  ---Two passes on purpose:
+  ---  1. a slot whose item preview is *drawn as empty* - the strongest signal,
+  ---     and the only one available in game (`SlotInfo` is not readable there);
+  ---  2. the first vanilla slot, but only when its state really says "empty".
+  ---A full slot is never returned for `wantEmpty`: copying its bright caption
+  ---onto the extras is exactly the defect this lookup exists to avoid.
   ---@param entry MTEISlotEntry
-  ---@param wantEmpty boolean|nil prefer a slot that currently shows no item
+  ---@param wantEmpty boolean|nil look for a slot that currently shows no item
   ---@return UUserWidget|nil
   local function findVanillaSlot(entry, wantEmpty)
     local children = Widgets.childCount(entry.wrapBox) or 0
     local first = nil
+    local hiddenPreview = nil
+    local stateEmpty = nil
     for index = 0, children - 1 do
       local child = Widgets.childAt(entry.wrapBox, index)
       if child ~= nil then
@@ -1133,13 +1294,21 @@ MTEI_MODULES["mtei_inventory"] = function()
           if first == nil then
             first = child
           end
-          if wantEmpty and Widgets.slotIsEmpty(child) then
-            return child
+          if wantEmpty and hiddenPreview == nil and
+              Widgets.slotPreviewHidden(child) == true then
+            hiddenPreview = child
+          end
+          if wantEmpty and stateEmpty == nil and Widgets.slotIsEmpty(child) and
+              Widgets.slotItemState(child) ~= nil then
+            stateEmpty = child
           end
         end
       end
     end
-    return first
+    if not wantEmpty then
+      return first
+    end
+    return hiddenPreview or stateEmpty or nil
   end
 
   ---Class used for clones: the class of a real slot if one exists, else the
@@ -1243,40 +1412,66 @@ MTEI_MODULES["mtei_inventory"] = function()
 
   ---Paints one of our slots like a real empty vanilla slot.
   ---
-  ---Two parts: the slot's *style* (the caption's colour/opacity - this is what
-  ---makes "Item" dim in EmptySlots) and, when the class exposes it, the slot state
-  ---the blueprint binds to. The style is captured once from the first vanilla
-  ---slot that is actually empty and then replayed on every pass, because the game
-  ---repaints its grid on each inventory change and would otherwise drift back.
+  ---Two parts: the caption's *style* (the colour/opacity that makes "Item" dim on
+  ---an empty slot) and, when the class exposes it, the slot state the blueprint
+  ---binds to. The style is re-read from a vanilla empty slot on every pass - not
+  ---cached - because the game applies its own dimming asynchronously: a capture
+  ---taken at the moment the window was first seen got opacity 1.0 (the dimming
+  ---had not run yet), and caching that made the extras stay bright forever.
   ---@param entry MTEISlotEntry
   ---@param clone UUserWidget
   ---@return boolean applied
   local function mirrorFromVanilla(entry, clone)
     local reference = findVanillaSlot(entry, true)
     if reference == nil then
+      if not entry.noReferenceLogged then
+        entry.noReferenceLogged = true
+        Log.info("%s: no empty vanilla slot to take the caption style from " ..
+          "(every slot holds an item) - extras keep the default look until one " ..
+          "slot frees up", entry.schema.label)
+      end
       return false
     end
-    if entry.emptyStyle == nil then
-      local style = Widgets.captureEmptyStyle(reference)
-      if style ~= nil then
+    entry.noReferenceLogged = nil
+
+    -- Manual override wins: it is the escape hatch for a build that exposes
+    -- neither the label's colour nor its opacity.
+    local style = Widgets.manualStyle(getConfig().CaptionTint, getConfig().CaptionOpacity)
+    local origin = "Config.CaptionTint"
+    if style == nil then
+      style = Widgets.captureEmptyStyle(reference)
+      origin = "game"
+    end
+
+    local applied = false
+    if style ~= nil then
+      applied = Widgets.applySlotStyle(clone, style)
+      -- Log once, and again whenever the values change (e.g. the game's own
+      -- dimming lands a frame after the slots are built).
+      local signature = tostring(style.opacity) .. Widgets.colourToString(style.colour)
+      if entry.styleSignature ~= signature then
+        entry.styleSignature = signature
         entry.emptyStyle = style
-        Log.info("%s: empty-slot caption style captured from %s (colour=%s opacity=%s)",
-          entry.schema.label, tostring(style.source), tostring(style.colour ~= nil),
-          tostring(style.opacity))
+        Log.info("%s: caption style from %s: colour=%s opacity=%s%s",
+          entry.schema.label, origin, Widgets.colourToString(style.colour),
+          tostring(style.opacity),
+          Widgets.styleIsNeutral(style)
+            and " (looks like the widget default - if the extras stay bright, " ..
+              "set Config.CaptionTint)" or "")
+        Log.info("%s: reference slot %s", entry.schema.label,
+          Widgets.describeSlot(reference))
       end
     end
-    if entry.emptyStyle ~= nil then
-      Widgets.applySlotStyle(clone, entry.emptyStyle)
-    end
-    -- State fields are read fresh, not cached: the reference slot can become
-    -- full and then empty again between passes.
+
+    -- State fields are read fresh too: the reference can become full and then
+    -- empty again between passes.
     Widgets.mirrorSlotState(clone, reference)
     -- Opt-in: point the clone at a real slot so the game's drop handler accepts
-    -- a drag there. No new capacity - see Config.Interactive and the docs.
+    -- a drag there. No new capacity - see Config.AliasSlotInfo and the docs.
     if getConfig().AliasSlotInfo then
       Widgets.aliasSlotState(clone, reference)
     end
-    return entry.emptyStyle ~= nil
+    return applied
   end
 
   ---Creates and mounts one extra slot.

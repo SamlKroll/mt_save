@@ -361,6 +361,55 @@ do
   Config.AliasSlotInfo = false
 end
 
+-- 0b-3) the game dims its own labels ASYNCHRONOUSLY. The real log shows the
+--       first capture reading opacity 1.0 right after the grid was built: the
+--       dimming lands a frame later. The mod therefore must NOT cache that
+--       first value - on the next guard pass the extras have to follow.
+--       Modelled with a fresh window so the first capture really is "bright".
+do
+  local wrapBox4 = makeObject("ItemInventoryWrapBox4", "Class", { children = {} })
+  local slots4 = {}
+  for i = 1, 5 do
+    local stt = makeObject("SlotTypeText4_" .. i, "Class", {})
+    stt._text = FText("Item")
+    -- labels start BRIGHT: the game has not dimmed them yet
+    stt._fields.RenderOpacity = 1.0
+    stt._fields.ColorAndOpacity = { R = 1, G = 1, B = 1, A = 1 }
+    local slot = makeObject("Slot4_" .. i, SLOT_CLASS, {
+      SlotTypeText = stt,
+      SlotInfo = { ItemKey = "None", NumStack = 0 },
+    })
+    table.insert(slots4, slot)
+    table.insert(wrapBox4._fields.children, slot)
+  end
+  local window4 = makeObject("W_CompositeInventory_C_4", "Class", {
+    ItemInventoryWrapBox = wrapBox4,
+    ItemSlotWidgets = makeArray(slots4),
+    SlotWidgetClass = SLOT_CLASS,
+  })
+  window4._inViewport = true
+  fireNewObject("/Script/MotorTown.MTCompositeInventoryWidget", window4)
+  runDelayed(400)          -- extras built while the labels are still bright
+  expect(#wrapBox4._fields.children == 10,
+    "fourth window not extended, got " .. #wrapBox4._fields.children)
+  -- now the game dims its own labels; one guard pass later the extras follow
+  for i = 1, 5 do
+    local stt = slots4[i]._fields.SlotTypeText
+    stt._fields.RenderOpacity = EMPTY_OPACITY
+    stt._fields.ColorAndOpacity = EMPTY_COLOUR
+  end
+  runDelayed(300)
+  for i = 6, 10 do
+    local c = wrapBox4._fields.children[i]
+    if c and c._fields.SlotTypeText then
+      expect(c._fields.SlotTypeText._opacity == EMPTY_OPACITY,
+        "clone " .. i .. " kept the cached bright style after the game dimmed "
+        .. "its labels (opacity " .. tostring(c._fields.SlotTypeText._opacity) .. ")")
+    end
+  end
+  window4._inViewport = false
+end
+
 -- 0c) and the slot's own state must say "empty", not "whatever was cloned"
 for i = 6, 10 do
   local c = children[i]

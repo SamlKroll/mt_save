@@ -367,33 +367,55 @@ function Widgets.nameOf(value)
   return nil
 end
 
+---Reads the item key a slot currently shows. Two shapes exist in the SDK:
+---`SlotInfo` (FMTCompositeInventorySlotInfo: Accessor/SlotIndex/ItemKey/NumStack)
+---and, on some builds, the same pair directly on the slot widget.
+---@param slot UUserWidget|nil
+---@return string|nil key raw name ("None" when empty), nil when unknown
+---@return number|nil stack
+function Widgets.slotItemState(slot)
+  if not Widgets.isAlive(slot) then
+    return nil, nil
+  end
+  local info = Widgets.readField(slot, "SlotInfo")
+  if info ~= nil then
+    local key = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
+    local stack = Widgets.readField(info, "NumStack")
+    if key ~= nil or type(stack) == "number" then
+      return key, type(stack) == "number" and stack or nil
+    end
+  end
+  local key = Widgets.nameOf(Widgets.readField(slot, "ItemKey"))
+  local stack = Widgets.readField(slot, "NumStack")
+  if key ~= nil or type(stack) == "number" then
+    return key, type(stack) == "number" and stack or nil
+  end
+  return nil, nil
+end
+
 ---Is this slot currently showing no item?
 ---
----An item slot keeps its state in `SlotInfo` (FMTCompositeInventorySlotInfo:
----Accessor/SlotIndex/ItemKey/NumStack). Reading it is what separates a slot
----the game has filled from one it left empty - and only the latter is a valid
----reference for how an empty slot must look.
+---Three independent signals, because no single one is present everywhere:
+---  * `SlotInfo.ItemKey` (the native composite slot) - "None" when empty;
+---  * the item preview widget being hidden/collapsed (what an empty slot does);
+---  * the stack counter reading 0/absent.
 ---@param slot UUserWidget|nil
 ---@return boolean
 function Widgets.slotIsEmpty(slot)
   if not Widgets.isAlive(slot) then
     return false
   end
-  local info = Widgets.readField(slot, "SlotInfo")
-  if info ~= nil then
-    local key = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
-    if key ~= nil and key ~= "" and key ~= "None" then
-      return false
-    end
-    local stack = Widgets.readField(info, "NumStack")
-    if type(stack) == "number" and stack > 0 and key == nil then
-      return false
-    end
-    if key ~= nil or type(stack) == "number" then
-      return true
-    end
+  local key, stack = Widgets.slotItemState(slot)
+  if key ~= nil and key ~= "" and key ~= "None" then
+    return false
   end
-  -- No SlotInfo on this class: fall back to the preview being hidden.
+  if type(stack) == "number" and stack > 0 then
+    return false
+  end
+  if key ~= nil or type(stack) == "number" then
+    return true
+  end
+  -- No state fields on this class: fall back to the preview being hidden.
   local preview = Widgets.readField(slot, "ItemWidget")
   if not Widgets.isAlive(preview) then
     return true
@@ -401,8 +423,72 @@ function Widgets.slotIsEmpty(slot)
   local ok, visibility = pcall(function()
     return preview.Visibility
   end)
-  return ok and type(visibility) == "number" and
-    (visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN)
+  if ok and type(visibility) == "number" and
+      (visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN) then
+    return true
+  end
+  return false
+end
+
+---Is the item preview inside this slot currently invisible?
+---
+---This is the strongest "the slot is empty" signal available: an empty slot
+---collapses (or hides) its ItemWidget, a filled one shows it. In game this was
+---the only signal: `SlotInfo` is not exposed to UE4SS on the composite slot, so
+---both keys and stack read back as nil.
+---@param slot UUserWidget|nil
+---@return boolean|nil true/false when the preview exists, nil when there is none
+function Widgets.slotPreviewHidden(slot)
+  local preview = Widgets.readField(slot, "ItemWidget")
+  if not Widgets.isAlive(preview) then
+    return nil
+  end
+  local ok, visibility = pcall(function()
+    return preview.Visibility
+  end)
+  if not ok or type(visibility) ~= "number" then
+    return nil
+  end
+  return visibility == Widgets.COLLAPSED or visibility == Widgets.HIDDEN
+end
+
+---Symptom dump for the log: what the mod can actually read off one slot.
+---Answers "why was that slot taken as the empty reference?".
+---@param slot UUserWidget|nil
+---@return string
+function Widgets.describeSlot(slot)
+  if not Widgets.isAlive(slot) then
+    return "<invalid>"
+  end
+  local parts = {}
+  local info = Widgets.readField(slot, "SlotInfo")
+  parts[#parts + 1] = "SlotInfo=" .. (info ~= nil and "yes" or "no")
+  if info ~= nil then
+    local infoKey = Widgets.nameOf(Widgets.readField(info, "ItemKey"))
+    local infoStack = Widgets.readField(info, "NumStack")
+    local infoIndex = Widgets.readField(info, "SlotIndex")
+    parts[#parts + 1] = "infoKey=" .. tostring(infoKey)
+    parts[#parts + 1] = "infoStack=" .. tostring(infoStack)
+    parts[#parts + 1] = "infoIndex=" .. tostring(infoIndex)
+  end
+  local key, stack = Widgets.slotItemState(slot)
+  parts[#parts + 1] = "key=" .. tostring(key)
+  parts[#parts + 1] = "stack=" .. tostring(stack)
+  parts[#parts + 1] = "previewHidden=" .. tostring(Widgets.slotPreviewHidden(slot))
+  local label = Widgets.readField(slot, "SlotTypeText")
+  if Widgets.isAlive(label) then
+    local opacity = Widgets.readField(label, "RenderOpacity")
+    local colour = Widgets.readField(label, "ColorAndOpacity")
+    parts[#parts + 1] = "labelOpacity=" .. tostring(opacity)
+    local r, g, b, a = nil, nil, nil, nil
+    if type(colour) == "table" then
+      r, g, b, a = colour.R, colour.G, colour.B, colour.A
+    end
+    parts[#parts + 1] = string.format("labelColour=(%s,%s,%s,%s)",
+      tostring(r), tostring(g), tostring(b), tostring(a))
+  end
+  parts[#parts + 1] = "empty=" .. tostring(Widgets.slotIsEmpty(slot))
+  return table.concat(parts, " ")
 end
 
 ---Reads the "this slot is empty" look off a real vanilla slot.
@@ -436,6 +522,61 @@ function Widgets.captureEmptyStyle(reference)
     return nil
   end
   style.source = Widgets.fullName(reference)
+  return style
+end
+
+---"r,g,b,a" for a captured FLinearColor, "nil" when it could not be read.
+---@param colour any
+---@return string
+function Widgets.colourToString(colour)
+  if type(colour) ~= "table" then
+    return "nil"
+  end
+  return string.format("(%.2f,%.2f,%.2f,%.2f)", tonumber(colour.R) or -1,
+    tonumber(colour.G) or -1, tonumber(colour.B) or -1, tonumber(colour.A) or -1)
+end
+
+---True when a captured style still looks like the widget's untouched default
+---(opaque white label). Everything the game does to mark a slot as empty
+---(a grey tint, a lower opacity) makes this false.
+---@param style table|nil
+---@return boolean
+function Widgets.styleIsNeutral(style)
+  if style == nil then
+    return true
+  end
+  local opaque = style.opacity == nil or math.abs(style.opacity - 1.0) < 0.01
+  local white = true
+  if type(style.colour) == "table" then
+    local r = tonumber(style.colour.R) or 0
+    local g = tonumber(style.colour.G) or 0
+    local b = tonumber(style.colour.B) or 0
+    local a = tonumber(style.colour.A) or 1
+    white = math.abs(r - 1) < 0.02 and math.abs(g - 1) < 0.02 and
+      math.abs(b - 1) < 0.02 and math.abs(a - 1) < 0.02
+  end
+  return opaque and white
+end
+
+---Optional manual override of the empty caption style (Config.CaptionTint).
+---Used when the game exposes nothing readable on its own slots. Values are
+---linear FLinearColor components, the same numbers the engine shows in the
+---editor.
+---@param tint table|nil { R, G, B, A } - nil/absent disables the override
+---@param opacity number|nil render opacity for the label
+---@return table|nil style
+function Widgets.manualStyle(tint, opacity)
+  if type(tint) ~= "table" then
+    return nil
+  end
+  local style = {
+    colour = { R = tonumber(tint.R) or 1, G = tonumber(tint.G) or 1,
+      B = tonumber(tint.B) or 1, A = tonumber(tint.A) or 1 },
+    source = "Config.CaptionTint",
+  }
+  if type(opacity) == "number" then
+    style.opacity = opacity
+  end
   return style
 end
 
