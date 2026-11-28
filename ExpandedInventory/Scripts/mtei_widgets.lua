@@ -525,15 +525,39 @@ function Widgets.captureEmptyStyle(reference)
   return style
 end
 
----"r,g,b,a" for a captured FLinearColor, "nil" when it could not be read.
+---The raw linear colour out of whatever a colour property returned.
+---UTextBlock:ColorAndOpacity is an FSlateColor, i.e. { SpecifiedColor = {R,G,B,A},
+---ColorUseRule = ... }, while some widgets expose a bare FLinearColor. Reading
+---only `.R` off an FSlateColor yields nil, which is why an earlier build logged
+---"colour=nil" even though the game does tint its labels.
+---@param colour any
+---@return table|nil {R,G,B,A}
+function Widgets.linearColorOf(colour)
+  if type(colour) ~= "table" then
+    return nil
+  end
+  local inner = colour.SpecifiedColor or colour
+  if type(inner) ~= "table" then
+    return nil
+  end
+  local r = tonumber(inner.R)
+  local g = tonumber(inner.G)
+  local b = tonumber(inner.B)
+  if r == nil or g == nil or b == nil then
+    return nil
+  end
+  return { R = r, G = g, B = b, A = tonumber(inner.A) or 1 }
+end
+
+---"r,g,b,a" for a colour property value, "nil" when it could not be read.
 ---@param colour any
 ---@return string
 function Widgets.colourToString(colour)
-  if type(colour) ~= "table" then
+  local linear = Widgets.linearColorOf(colour)
+  if linear == nil then
     return "nil"
   end
-  return string.format("(%.2f,%.2f,%.2f,%.2f)", tonumber(colour.R) or -1,
-    tonumber(colour.G) or -1, tonumber(colour.B) or -1, tonumber(colour.A) or -1)
+  return string.format("(%.2f,%.2f,%.2f,%.2f)", linear.R, linear.G, linear.B, linear.A)
 end
 
 ---True when a captured style still looks like the widget's untouched default
@@ -547,13 +571,10 @@ function Widgets.styleIsNeutral(style)
   end
   local opaque = style.opacity == nil or math.abs(style.opacity - 1.0) < 0.01
   local white = true
-  if type(style.colour) == "table" then
-    local r = tonumber(style.colour.R) or 0
-    local g = tonumber(style.colour.G) or 0
-    local b = tonumber(style.colour.B) or 0
-    local a = tonumber(style.colour.A) or 1
-    white = math.abs(r - 1) < 0.02 and math.abs(g - 1) < 0.02 and
-      math.abs(b - 1) < 0.02 and math.abs(a - 1) < 0.02
+  local linear = Widgets.linearColorOf(style.colour)
+  if linear ~= nil then
+    white = math.abs(linear.R - 1) < 0.02 and math.abs(linear.G - 1) < 0.02 and
+      math.abs(linear.B - 1) < 0.02 and math.abs(linear.A - 1) < 0.02
   end
   return opaque and white
 end
@@ -570,8 +591,11 @@ function Widgets.manualStyle(tint, opacity)
     return nil
   end
   local style = {
-    colour = { R = tonumber(tint.R) or 1, G = tonumber(tint.G) or 1,
-      B = tonumber(tint.B) or 1, A = tonumber(tint.A) or 1 },
+    -- SetColorAndOpacity takes an FSlateColor; an explicit SpecifiedColor makes
+    -- it independent of the widget's ColorUseRule.
+    colour = { SpecifiedColor = { R = tonumber(tint.R) or 1,
+      G = tonumber(tint.G) or 1, B = tonumber(tint.B) or 1,
+      A = tonumber(tint.A) or 1 }, ColorUseRule = 0 },
     source = "Config.CaptionTint",
   }
   if type(opacity) == "number" then
@@ -699,14 +723,43 @@ function Widgets.clearSlotContents(slot)
   local hid = false
   -- The item preview is its own widget in both slot classes
   -- (UInventorySlotWidget::ItemWidget / UMiniInventorySlotWidget::ItemWidget).
+  --
+  -- How a real empty slot draws itself: the preview is NOT collapsed - it is
+  -- present but greyed out ("SetIsEnabled(false)"), which is what paints the
+  -- faint item outline seen in an empty slot, and the label is dimmed. Collapsing
+  -- it (what earlier builds did) also removes that outline, which is a second
+  -- visible difference from a vanilla slot.
   local preview = Widgets.readField(slot, "ItemWidget")
   if Widgets.isAlive(preview) then
-    local ok = pcall(function()
-      preview:SetVisibility(Widgets.COLLAPSED)
-    end)
-    if ok then
-      hid = true
+    local mirrored = false
+    -- Preferred: copy the exact state of the empty reference's preview, whatever
+    -- it is (enabled/disabled, visible/hidden) - that is by definition the look
+    -- of an empty slot in this build of the game.
+    local referencePreview = Widgets.readField(Widgets.lastEmptyReference, "ItemWidget")
+    if Widgets.isAlive(referencePreview) then
+      local referenceEnabled = Widgets.readField(referencePreview, "bIsEnabled")
+      if referenceEnabled ~= nil then
+        pcall(function()
+          preview:SetIsEnabled(referenceEnabled)
+        end)
+        mirrored = true
+      end
+      local referenceVisibility = Widgets.readField(referencePreview, "Visibility")
+      if type(referenceVisibility) == "number" then
+        pcall(function()
+          preview:SetVisibility(referenceVisibility)
+        end)
+        mirrored = true
+      end
     end
+    if not mirrored then
+      -- No reference sampled yet: grey the preview out instead of collapsing
+      -- it, so the slot keeps the faint item outline an empty slot draws.
+      pcall(function()
+        preview:SetIsEnabled(false)
+      end)
+    end
+    hid = true
   end
   -- Stack counter, when the class has one (the quickbar slot does).
   local stack = Widgets.readField(slot, "NumStackTextBlock")

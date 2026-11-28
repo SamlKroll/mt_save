@@ -35,6 +35,10 @@ Config.CaptionTint = nil
 ---Render opacity applied together with CaptionTint (nil = leave untouched).
 Config.CaptionOpacity = nil
 
+---Log one line describing the vanilla empty slot's label/preview state once the
+---window is actually on screen. Only useful while diagnosing the caption look.
+Config.LogLabelProbe = true
+
 ---Point the extras at a real inventory slot (`SlotInfo.Accessor`/`SlotIndex`) so
 ---they accept drops. This does NOT create capacity: a drop into an extra slot
 ---lands in the real slot it points at, i.e. it behaves like a copy of slot 1..5.

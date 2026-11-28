@@ -52,7 +52,7 @@ function Obj.methods:GetFullName() return rawget(self, "_name") end
 function Obj.methods:GetClass() return rawget(self, "_class") end
 function Obj.methods:GetOwningPlayer() return rawget(self, "_owner") end
 function Obj.methods:SetVisibility(v) rawget(self, "_fields").Visibility = v end
-function Obj.methods:SetIsEnabled(v) end
+function Obj.methods:SetIsEnabled(v) rawget(self, "_fields").bIsEnabled = v end
 function Obj.methods:SetToolTipText(t) end
 function Obj.methods:IsInViewport() return rawget(self, "_inViewport") == true end
 function Obj.methods:RemoveFromParent()
@@ -198,8 +198,12 @@ for i = 1, 5 do
   slotTypeText._opacity = EMPTY_OPACITY
   slotTypeText._fields.ColorAndOpacity = EMPTY_COLOUR
   slotTypeText._fields.RenderOpacity = EMPTY_OPACITY
+  -- A real empty slot keeps its preview widget alive but disabled/greyed - the
+  -- log from the game shows previewHidden=false and empty=true together.
+  local emptyPreview = makeObject("ItemWidget_empty" .. i, "Class", { bIsEnabled = false })
   local slot = makeObject("Slot" .. i, SLOT_CLASS, {
     SlotTypeText = slotTypeText,
+    ItemWidget = emptyPreview,
     SlotInfo = { ItemKey = "None", NumStack = 0, Accessor = ACC_FAKE, SlotIndex = i - 1 },
   })
   table.insert(slotWidgets, slot)
@@ -223,6 +227,7 @@ local function expect(cond, msg)
 end
 
 local Inventory = require("mtei_inventory")
+local Widgets = require("mtei_widgets")
 local Config = require("mtei_config")
 Config.RetryDelays = { 0, 60 }
 Config.GuardIntervalMs = 1000
@@ -266,9 +271,11 @@ for i = 6, 10 do
     local preview = c._fields.ItemWidget
     expect(preview ~= nil, "clone " .. i .. " has no ItemWidget to blank")
     if preview then
-      expect(preview._fields.Visibility == 1,
-        "clone " .. i .. " still shows its item preview (visibility "
-        .. tostring(preview._fields.Visibility) .. ")")
+      -- the empty reference's preview is present-but-disabled; the clone has to
+      -- look the same (the faint outline stays, the item is not painted)
+      expect(preview._fields.bIsEnabled == false,
+        "clone " .. i .. " item preview is still enabled (an empty vanilla slot "
+        .. "has it disabled)")
     end
     local stack = c._fields.NumStackTextBlock
     expect(stack ~= nil, "clone " .. i .. " has no stack counter")
@@ -408,6 +415,66 @@ do
     end
   end
   window4._inViewport = false
+end
+
+-- 0b-4) the label probe fires once the window is on screen and forces a fresh
+--       style sample afterwards (values read while hidden are unreliable)
+do
+  local wrapBox5 = makeObject("ItemInventoryWrapBox5", "Class", { children = {} })
+  local slots5 = {}
+  for i = 1, 5 do
+    local stt = makeObject("SlotTypeText5_" .. i, "Class", {})
+    stt._text = FText("Item")
+    stt._fields.RenderOpacity = 1.0
+    stt._fields.ColorAndOpacity = { SpecifiedColor = { R = 1, G = 1, B = 1, A = 1 }, ColorUseRule = 0 }
+    local prev = makeObject("ItemWidget5_" .. i, "Class", { bIsEnabled = false })
+    local slot = makeObject("Slot5_" .. i, SLOT_CLASS, {
+      SlotTypeText = stt, ItemWidget = prev,
+      SlotInfo = { ItemKey = "None", NumStack = 0 },
+    })
+    table.insert(slots5, slot)
+    table.insert(wrapBox5._fields.children, slot)
+  end
+  local window5 = makeObject("W_CompositeInventory_C_5", "Class", {
+    ItemInventoryWrapBox = wrapBox5,
+    ItemSlotWidgets = makeArray(slots5),
+    SlotWidgetClass = SLOT_CLASS,
+  })
+  window5._inViewport = false          -- built hidden, like the real window
+  fireNewObject("/Script/MotorTown.MTCompositeInventoryWidget", window5)
+  runDelayed(400)
+  -- hidden: nothing on screen to sample, extras exist but style comes from the
+  -- (bright) values that are readable
+  expect(#wrapBox5._fields.children == 10, "fifth window not extended")
+  -- now the window is shown and the game dims its labels with an FSlateColor
+  window5._inViewport = true
+  for i = 1, 5 do
+    local stt = slots5[i]._fields.SlotTypeText
+    stt._fields.RenderOpacity = EMPTY_OPACITY
+    stt._fields.ColorAndOpacity = { SpecifiedColor = EMPTY_COLOUR, ColorUseRule = 0 }
+  end
+  runDelayed(300)
+  for i = 6, 10 do
+    local c = wrapBox5._fields.children[i]
+    if c and c._fields.SlotTypeText then
+      expect(c._fields.SlotTypeText._opacity == EMPTY_OPACITY,
+        "clone " .. i .. " did not pick up the dimmed style after the window "
+        .. "became visible (opacity " .. tostring(c._fields.SlotTypeText._opacity) .. ")")
+    end
+  end
+  window5._inViewport = false
+end
+
+-- 0b-5) FSlateColor handling: a colour wrapped as {SpecifiedColor={...}} must be
+--       read (an earlier build logged colour=nil because it read .R directly)
+do
+  local plain = Widgets.linearColorOf({ R = 0.5, G = 0.5, B = 0.5, A = 1 })
+  local wrapped = Widgets.linearColorOf({ SpecifiedColor = { R = 0.5, G = 0.5, B = 0.5, A = 1 }, ColorUseRule = 0 })
+  expect(plain ~= nil and wrapped ~= nil, "linearColorOf missed a colour shape")
+  expect(plain and wrapped and math.abs(plain.R - wrapped.R) < 1e-6,
+    "FSlateColor unwrapping produced a different colour")
+  expect(Widgets.styleIsNeutral({ colour = wrapped }) == false,
+    "a 0.5 grey was reported as the neutral default")
 end
 
 -- 0c) and the slot's own state must say "empty", not "whatever was cloned"

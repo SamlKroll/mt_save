@@ -103,6 +103,7 @@ python3 ExpandedInventory/tools/build_single_file.py
 | `AliasSlotInfo` | `false` | доп. слоты ссылаются на настоящий слот (`SlotInfo`), чтобы принимать дроп; ёмкости не добавляет |
 | `CaptionTint` | `nil` | ручной цвет подписи доп. слотов (линейный `FLinearColor`), если игра не отдаёт свой |
 | `CaptionOpacity` | `nil` | прозрачность подписи вместе с `CaptionTint` |
+| `LogLabelProbe` | `true` | один замер подписи/превью пустого слота, когда окно уже на экране (для диагностики) |
 | `VerboseLogging` | `false` | подробный лог |
 | `GuardIntervalMs` | `1000` | как часто проверять, что дополнительные слоты на месте |
 | `ReactIntervalMs` | `250` | ускоренный интервал, пока пересобирается сетка или открыто окно |

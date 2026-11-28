@@ -365,6 +365,9 @@ local function mirrorFromVanilla(entry, clone)
     return false
   end
   entry.noReferenceLogged = nil
+  -- Publish the sampled empty slot so the preview/label mirroring can copy its
+  -- exact widget state (Widgets.clearSlotContents reads it).
+  Widgets.lastEmptyReference = reference
 
   -- Manual override wins: it is the escape hatch for a build that exposes
   -- neither the label's colour nor its opacity.
@@ -390,6 +393,33 @@ local function mirrorFromVanilla(entry, clone)
         Widgets.styleIsNeutral(style)
           and " (looks like the widget default - if the extras stay bright, " ..
             "set Config.CaptionTint)" or "")
+      Log.info("%s: reference slot %s", entry.schema.label,
+        Widgets.describeSlot(reference))
+    end
+  end
+
+  -- Every so often, while the window is really open, log what the game's own
+  -- label looks like. The dimming is applied from the widget's paint/refresh
+  -- path, so it only shows up once the window has been on screen - sampling it
+  -- from a freshly built (still hidden) window reads the default white.
+  if getConfig().LogLabelProbe and not entry.probeDone then
+    local playerController = Widgets.getOwningPlayer(entry.widget)
+    local onScreen = Widgets.isInViewport(entry.widget) or
+      (playerController ~= nil and Widgets.isInViewport(playerController))
+    if onScreen then
+      entry.probeDone = true
+      -- The values read while the window was hidden are unreliable (the game
+      -- styles its slots from the paint/refresh path), so forget them: the next
+      -- pass re-samples and re-applies.
+      entry.styleSignature = nil
+      local label = Widgets.readField(reference, "SlotTypeText")
+      local preview = Widgets.readField(reference, "ItemWidget")
+      Log.info("%s: label probe (window on screen) opacity=%s colour=%s " ..
+        "previewEnabled=%s previewVisibility=%s", entry.schema.label,
+        tostring(Widgets.readField(label, "RenderOpacity")),
+        Widgets.colourToString(Widgets.readField(label, "ColorAndOpacity")),
+        tostring(Widgets.readField(preview, "bIsEnabled")),
+        tostring(Widgets.readField(preview, "Visibility")))
       Log.info("%s: reference slot %s", entry.schema.label,
         Widgets.describeSlot(reference))
     end
