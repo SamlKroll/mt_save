@@ -12,8 +12,18 @@
 | `usmap_dump.py` | полный разбор `.usmap`: имена, enum'ы, свойства классов |
 | `usmap_names.py` | быстрый поиск имён в `.usmap` |
 
-Требуется `pip install repak zstandard` (`zstandard` нужен только для сжатых
-`.usmap`).
+Требуется Python 3.10+ и `pip install repak zstandard` (`zstandard` нужен только
+для сжатых `.usmap`; для ящика достаточно `repak` — `MakeBox20.cmd` поставит
+его сам).
+
+На Windows `python` из свежей системы — это заглушка Microsoft Store: она
+печатает слово `Python` и открывает магазин. Рабочий интерпретатор запускается
+как `py -3` (лаунчер ставится вместе с Python с python.org). Проверка:
+
+```bat
+py -3 -V
+py -3 -m pip install repak
+```
 
 ## Собрать мод
 

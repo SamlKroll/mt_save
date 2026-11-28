@@ -42,8 +42,9 @@ import sys
 try:
     import repak
 except ImportError:  # pragma: no cover - guidance only
-    print("error: the 'repak' module is missing. Install it with:  pip install repak",
-          file=sys.stderr)
+    print("error: the 'repak' module is missing.\n"
+          "       Windows:  py -3 -m pip install repak\n"
+          "       Linux/macOS:  python3 -m pip install repak", file=sys.stderr)
     raise SystemExit(2)
 
 #: The AES key Motor Town's pak is encrypted with (0.7.20 build; also the
