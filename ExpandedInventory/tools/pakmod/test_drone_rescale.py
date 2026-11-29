@@ -82,26 +82,16 @@ def main() -> int:
     check(struct.pack("<d", 1e6) in small, "10 km written as 1e6 cm")
     check(struct.pack("<d", 3600.0) in small, "60 min written as 3600 s")
 
-    # --- the speed cap is a float32, and it is found -------------------
-    # splice a cap in and confirm it is located, then rewritten
-    # A full set (main() insists on all three) with the cap spliced in.
-    capped = os.path.join(root, "capped")
-    for drone, values in MOD.items():
-        make(drone, values, capped)
-    cap = os.path.join(capped, "Sparrow1", "Sparrow1.uexp")
-    payload = bytearray(open(cap, "rb").read())
-    payload[9:13] = struct.pack("<f", R.SPEED_CAP)
-    open(cap, "wb").write(bytes(payload))
-    check(len(R.find_speeds(bytes(payload))) == 1, "speed cap located")
-
-    fast = R.main(["--src", os.path.join(root, "capped"), "--out",
-                   os.path.join(root, "fast"), "--speed-kmh", "150"])
-    check(fast == 0, "speed patch runs")
-    patched = open(os.path.join(root, "fast", "MotorTown", "Content",
-                                "Vehicles", "Drones", "Sparrow1",
-                                "Sparrow1.uexp"), "rb").read()
-    after = struct.unpack_from("<f", patched, 9)[0]
-    check(abs(after * 0.036 - 150) < 0.5, "150 km/h written as float32")
+    # --- a text "TYPE" in the bytecode must never be touched -----------
+    # That was the bug: 54 59 50 45 reads as float32 3333.583 but is ASCII.
+    text_like = make("Sparrow1", [1e8, 3.6e6, 2.0, 250.0, 1e8, 1e8,
+                                  float("nan")], os.path.join(root, "texty"))
+    payload = bytearray(open(text_like, "rb").read())
+    payload[9:13] = b"TYPE"
+    open(text_like, "wb").write(bytes(payload))
+    before = bytes(payload)
+    R.rescale(payload, 5e6, 36000.0, False)
+    check(payload[9:13] == b"TYPE", "ASCII 'TYPE' is left alone")
 
     print()
     if FAILURES:
