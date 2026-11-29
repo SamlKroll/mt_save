@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Find which paks ship the drone tables, and pull them out for comparison.
+"""Pull every drone-related file out of every installed pak, side by side.
 
-The drone numbers (battery, range, ...) live in two DataTables:
+The drone numbers are not in the ``Drones`` DataTable (that one holds only
+class references) -- they live in the drone blueprints' class defaults:
 
-    MotorTown/Content/DataAsset/Drones.uasset|.uexp
-    MotorTown/Content/DataAsset/Items/Items_Drones.uasset|.uexp
+    MotorTown/Content/Vehicles/Drones/Sparrow1/Sparrow1.uasset|.uexp
+    MotorTown/Content/Vehicles/Drones/Falcon1/Falcon1.uasset|.uexp
+    MotorTown/Content/Vehicles/Drones/Crane1/Crane1.uasset|.uexp
 
-Several mods can override the same table, and whichever pak sorts last wins.
-This script walks every ``.pak`` in the game's Pak folder, reports the paks
-that carry a drone table, and optionally extracts each copy side by side so
-the values can be compared (vanilla vs. an existing "extended limits" mod is
-the quickest way to learn where each number sits in the row).
+A mod that "extends drone limits" overrides those same files, so extracting
+every copy and diffing them is the quickest way to learn where battery,
+range and speed sit inside the row.  Everything is written under one folder
+per source pak, so vanilla and a mod never overwrite each other.
 
 Usage
 -----
-    # what carries drone tables?
+    # report which paks carry drone files
     py -3 drone_probe.py
 
-    # ...and pull every copy into build/drone_probe/<pak name>/
+    # extract every copy into build/drone_probe/<pak name>/
     py -3 drone_probe.py --extract
 
     # explicit install folder
@@ -42,21 +43,34 @@ except ImportError:  # pragma: no cover - guidance only
 
 from extract_tables import DEFAULT_AES_KEY, find_game
 
-#: Path fragments that identify a drone table entry.
+#: Path fragments that identify a drone file.  The two DataTables are listed
+#: for completeness (the item table carries price and weight, the drone table
+#: only class references), the blueprint folder carries the flight numbers.
 DRONE_MARKERS = (
     "DataAsset/Drones.",
     "DataAsset/Items/Items_Drones.",
+    "Vehicles/Drones/",
 )
+
+#: Written inside every .uexp of a blueprint; used to tell a class default
+#: object apart from a plain asset in the report.
+CLASS_HINT = ".uexp"
 
 
 def drone_entries(reader) -> list[str]:
+    """Every drone-related entry inside an open pak reader."""
     return [name for name in reader.files()
             if any(marker in name for marker in DRONE_MARKERS)]
 
 
+def is_class_file(name: str) -> bool:
+    """True for the blueprint class files (what the numbers live in)."""
+    return "/Vehicles/Drones/" in name
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Report (and optionally extract) the drone DataTables from every pak",
+        description="Report (and optionally extract) every drone file in every pak",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -100,17 +114,30 @@ def main(argv: list[str] | None = None) -> int:
                 relative = entry.split("MotorTown/Content/", 1)[-1]
                 target = os.path.join(folder, relative)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
+                try:
+                    payload = reader.get(entry)
+                except Exception as error:  # one unreadable entry must not stop the run
+                    print(f"  {name}: {entry}: {error}", file=sys.stderr)
+                    continue
                 with open(target, "wb") as handle:
-                    handle.write(reader.get(entry))
+                    handle.write(payload)
 
-    print(f"{len(names)} paks scanned, {len(carriers)} carry a drone table\n")
+    print(f"{len(names)} paks scanned, {len(carriers)} carry drone files\n")
     for name, entries in carriers:
-        print(f"{name}")
+        classes = sum(1 for entry in entries if is_class_file(entry))
+        kind = []
+        if classes:
+            kind.append(f"{classes} blueprint file(s)")
+        tables = len(entries) - classes
+        if tables:
+            kind.append(f"{tables} table file(s)")
+        print(f"{name}  ({', '.join(kind)})")
         for entry in entries:
             print(f"    {entry}")
+
     if args.extract and carriers:
         print(f"\nextracted every copy under {os.path.abspath(args.extract)}")
-        print(f"next: send the folders to compare vanilla against the mod")
+        print("next:  py -3 drones_inspect.py build/drone_probe")
     if unreadable:
         print(f"\n{len(unreadable)} pak(s) could not be read:", file=sys.stderr)
         for name, why in unreadable:
