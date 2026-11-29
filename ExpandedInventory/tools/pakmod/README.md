@@ -91,6 +91,37 @@ py -3 drones_diff.py build/drone_probe/MotorTown-Windows.pak \
 мод-правка и что это за числа (`i32`, `u32`, `f32`). Если у тебя стоит мод,
 который уже поднимает лимиты, диф с ванилью сразу выдаёт нужное смещение.
 
+## Дроны: собрать мод
+
+Числа дрона лежат **не в таблицах**, а в дефолтах блюпринта, как `float64`:
+
+```
+MotorTown/Content/Vehicles/Drones/<Дрон>/<Дрон>.uexp
+```
+
+Блок после `05 00 00 00 00` читается так:
+
+| Слот | Что это | Sparrow | Falcon | Crane |
+|---|---|---|---|---|
+| 0 | `1e8` — «без лимита» | 1e8 | 1e8 | 1e8 |
+| 1 | `3.6e6` — «без лимита» | 3.6e6 | 3.6e6 | 3.6e6 |
+| 2 | время полёта (сек) | 120 | 240 | 1200 |
+| 3 | дальность от HOME (м) | 250 | 3000 | 2000 |
+| 4 | высота (м) | 1e8 | 800 | 600 |
+| 5+ | остальные лимиты | | 200, 45 | 150 |
+
+**Слоты 0 и 1 не трогать.** Мод `ExtendedDroneLimits` пишет в них скорость
+вместо sentinel-значений — отсюда сломанное управление дроном.
+
+```bash
+py -3 drone_patch.py --src build/drone_vanilla --dry-run       # посмотреть
+py -3 drone_patch.py --src build/drone_vanilla --out build/drones
+py -3 build_pak.py build/drones Z_DronesInfinite_P.pak --content-only
+```
+
+Готовый пак: `../../releases/Z_DronesInfinite_P.pak` (2 367 B).
+Имя на `Z_` — чтобы грузился после `ExtendedDroneLimits` и перекрывал его.
+
 ## Разобрать usmap
 
 ```bash
