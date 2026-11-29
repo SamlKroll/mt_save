@@ -119,7 +119,11 @@ py -3 drone_patch.py --src build/drone_vanilla --out build/drones
 py -3 build_pak.py build/drones Z_DronesInfinite_P.pak --content-only
 ```
 
-Готовый пак: `../../releases/Z_DronesInfinite_P.pak` (2 367 B).
+**Оба файла обязательны.** Пак должен везти `.uasset` **и** `.uexp`: движок
+читает импорты и name-таблицу из `.uasset`, а значения — из `.uexp`. Пак
+только с `.uexp` роняет игру на загрузке.
+
+Готовый пак: `../../releases/Z_DronesInfinite_P.pak` (13 185 B, 6 файлов).
 Имя на `Z_` — чтобы грузился после `ExtendedDroneLimits` и перекрывал его.
 
 ## Разобрать usmap

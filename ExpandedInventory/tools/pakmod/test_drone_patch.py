@@ -30,8 +30,14 @@ def check(ok: bool, what: str) -> None:
 
 
 def make_blueprint(path: str, values: list[float], tail: bytes = b"") -> None:
-    """A file shaped like Sparrow1.uexp: prefix, block, epilogue."""
+    """A file shaped like Sparrow1.uexp: prefix, block, epilogue.
+
+    The sibling ``.uasset`` is written too -- the game loads the pair, and
+    shipping a lone ``.uexp`` is what crashed the first build.
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path[:-5] + ".uasset", "wb") as handle:
+        handle.write(b"\x00" * 32)
     body = struct.pack("<d", D.UNLIMITED) + struct.pack("<d", D.SENTINEL_B)
     body += b"".join(struct.pack("<d", value) for value in values)
     body += tail

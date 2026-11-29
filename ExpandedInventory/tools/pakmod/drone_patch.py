@@ -105,16 +105,6 @@ def locate_block(data: bytes) -> tuple[int, int]:
     return first, len(values)
 
 
-def describe(name: str, values: list[float]) -> list[str]:
-    """Human-readable slot list, used by --dry-run and the console summary."""
-    labels = ["UnlimitedA (speed?)", "UnlimitedB (speed?)",
-              "FlightTimeMinutes", "MaxDistance", "MaxHeight"]
-    while len(labels) < len(values):
-        labels.append(f"extra[{len(labels) - 5}]")
-    return [f"{label:22s} {value:g}"
-            for label, value in zip(labels, values)]
-
-
 def patch_drone(path: str, *, minutes: float, distance: float,
                 height: float, dry_run: bool
                 ) -> tuple[list[float], list[float]]:
@@ -183,6 +173,14 @@ def main(argv: list[str] | None = None) -> int:
             destination = os.path.join(args.out, "MotorTown", "Content",
                                        "Vehicles", "Drones", relative)
             os.makedirs(os.path.dirname(destination), exist_ok=True)
+            # The .uasset carries the name/import tables the .uexp refers to.
+            # Shipping only the .uexp makes the game crash on load.
+            asset = os.path.join(args.src, drone, f"{drone}.uasset")
+            if not os.path.isfile(asset):
+                print(f"error: missing {asset}", file=sys.stderr)
+                failures += 1
+                continue
+            shutil.copyfile(asset, destination[:-5] + ".uasset")
             shutil.copyfile(source, destination)
             target = destination
         else:
@@ -201,13 +199,21 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         print(f"\n=== {drone} ===")
-        for line, old, new in zip(describe(drone, before), before, after):
-            mark = " " if old == new else "*"
-            label = line.split()[0]
-            if old == new:
-                print(f" {mark} {label:22s} {old:g}  (unchanged)")
+        labels = ["[0] sentinel (never touched)",
+                  "[1] sentinel (never touched)",
+                  "[2] flight time, s",
+                  "[3] max distance, m",
+                  "[4] max height, m"]
+        for index, label in enumerate(labels[:len(before)]):
+            old, new = before[index], after[index]
+            if index >= 2 and old != new:
+                print(f"  * {label:28s} {old:g}  ->  {new:g}")
             else:
-                print(f" {mark} {label:22s} {old:g}  ->  {new:g}")
+                print(f"    {label:28s} {old:g}")
+        for index in range(5, len(before)):
+            old, new = before[index], after[index]
+            if old != new:
+                print(f"  * [{index}] extra limit          {old:g}  ->  {new:g}")
         if not args.dry_run:
             print(f"   written: {target}")
 
