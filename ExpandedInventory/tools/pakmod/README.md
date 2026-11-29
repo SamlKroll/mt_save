@@ -60,6 +60,21 @@ python3 read_pak.py SomeMod_P.pak --extract unpacked/  # распаковать
 python3 read_pak.py SomeMod_P.pak --get Cargos.uasset -o Cargos.uasset
 ```
 
+## Дроны: какие паки трогают таблицы дронов
+
+Данные дронов лежат в двух DataTable:
+`MotorTown/Content/DataAsset/Drones.*` и `.../DataAsset/Items/Items_Drones.*`.
+Модов может быть несколько, побеждает тот, что грузится последним, — поэтому
+сначала смотрим, кто вообще эти таблицы везёт:
+
+```bash
+py -3 drone_probe.py                                   # список паков с таблицами дронов
+py -3 drone_probe.py --extract build/drone_probe       # вытащить все копии для сверки
+```
+
+Ванильную копию и копию из мода, который поднимает лимиты, удобно сравнивать
+побайтово: разница показывает, где в строке лежит батарея, а где дальность.
+
 ## Разобрать usmap
 
 ```bash

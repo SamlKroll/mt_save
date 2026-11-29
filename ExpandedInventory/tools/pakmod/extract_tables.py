@@ -253,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default="build/vanilla", help="output folder")
     parser.add_argument("--aes-key", default=DEFAULT_AES_KEY, help="pak AES key (hex)")
     parser.add_argument("--list", action="store_true", help="list matching entries only")
+    parser.add_argument("--list-all", action="store_true", dest="list_all",
+                        help="list every entry in the paks (no path filter)")
     parser.add_argument("--only", action="append", default=None,
                         help="extra path filter, e.g. --only UtilityParts (repeatable)")
     args = parser.parse_args(argv)
@@ -264,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no .pak files in {paks_dir}", file=sys.stderr)
         return 1
 
-    prefixes = args.only or WANTED
+    prefixes = args.only or (("",) if args.list_all else WANTED)
     written = 0
     seen: set[str] = set()
 
@@ -303,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                     handle.write(reader.get(name))
                 written += 1
 
-    if args.list:
+    if args.list or args.list_all:
         print(f"\n{len(seen)} entries listed, nothing written")
         return 0
     if not written:
