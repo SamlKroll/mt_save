@@ -211,15 +211,30 @@ def find_game(explicit: str | None) -> str:
     )
 
 
+#: The game's own archives.  Anything else in Paks/ (or in ~mods/) is a mod:
+#: it ships overrides, so its tables must never be mistaken for the vanilla
+#: ones the patcher proves its offsets on.
+VANILLA_PAKS = ("motortown-windows.pak", "motortown-windowsserver.pak")
+
+
 def pak_files(paks_dir: str) -> list[str]:
-    """The game's own paks, biggest first (the main one is ~3 GB)."""
+    """The game's own paks first (biggest first), then every mod pak.
+
+    Order matters: entries are deduplicated by path, so whichever pak is read
+    first wins.  Vanilla must win, otherwise a mod's edited table becomes the
+    "vanilla" copy the patcher works from.
+    """
     names = [
         os.path.join(paks_dir, name)
         for name in os.listdir(paks_dir)
         if name.lower().endswith(".pak")
     ]
-    names.sort(key=lambda path: os.path.getsize(path), reverse=True)
-    return names
+    vanilla = [path for path in names
+               if os.path.basename(path).lower() in VANILLA_PAKS]
+    mods = [path for path in names if path not in vanilla]
+    vanilla.sort(key=lambda path: os.path.getsize(path), reverse=True)
+    mods.sort()
+    return vanilla + mods
 
 
 def open_pak(path: str, key: str):
@@ -254,9 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     seen: set[str] = set()
 
     for pak in candidates:
-        # Mod paks in Paks/ and ~mods/ are not the game's data; the biggest pak
-        # is the one that carries it, and looking at all of them is harmless
-        # because entries are deduplicated by path.
+        # Vanilla paks come first (see pak_files); mod paks are still read, so
+        # tables that only exist in a mod (VehicleParts_MoreTuning, ...) are
+        # extracted too, but they never displace a vanilla one.
         try:
             reader = open_pak(pak, args.aes_key)
         except Exception as error:  # wrong key, IoStore pak, unreadable file

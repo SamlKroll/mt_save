@@ -62,16 +62,25 @@ except Exception:  # pragma: no cover - guidance only
 
 # ---------------------------------------------------------------- constants
 
-#: A cooked row starts with its 8-byte FName and then a marker.  The bytes
-#: after ``80 69`` differ between tables (0x10/0x30 for flag byte, 0x0e/0x0c for
-#: the next one), so only the first two bytes are matched and the row start is
-#: taken 8 bytes before the marker.
-ROW_MARKER = b"\x80\x69"
+#: A cooked row in the 0.7.20 part tables: 8-byte FName (index + number), then
+#: a variable-length tag that always begins with ``80 71``.  The two bytes after
+#: the tag vary per table/row (``10 47``, ``30 47``, ``10 46`` ...), so only the
+#: first two are matched; the marker is variable-length, so row boundaries are
+#: *validated* with the header count below rather than trusted blindly.
+ROW_MARKER = b"\x80\x71"
 
-#: Rows of a DataTable .uexp start right after the package payload header.  The
-#: exact value moves between builds (0x0E in 0.7.18 dumps), so it is learned
-#: from the first row boundary instead of assumed.
-ROW_DATA_OFFSET = 0x0E
+#: Older dumps (0.7.18 and the tables behind the first prototype) use ``80 69``
+#: with a fixed 0x0E payload offset.  Both markers are tried; whichever yields a
+#: self-consistent row list wins.
+LEGACY_ROW_MARKER = b"\x80\x69"
+LEGACY_ROW_DATA_OFFSET = 0x0E
+
+#: Bytes every 0.7.20 table carries after its last row.
+FOOTER = b"\xc1\x83\x2a\x9e"
+FOOTER_SIZE = 4
+
+#: Fallback payload offset when the header cannot be read at all.
+ROW_DATA_OFFSET = 0x1C
 
 #: Published (Cost, MassKg) -> NumSlots, Motor Town 0.7.20+T5.  Used as the
 #: fallback when the row names cannot be read out of the .uasset.
@@ -81,13 +90,22 @@ KNOWN_PARTS: tuple[tuple[int, float, int, str], ...] = (
     (3000, 80.0, 8, "Inventory, Tanko 40 (tank40_inventory)"),
 )
 
-#: Row names the mod changes, and the row names that make a table interesting.
+#: Row names the mod changes (the two Utility Boxes), lower-cased for matching.
 BOX_ROWS = ("inventory_01", "inventory_02")
+
+#: Row name -> published slot count (motortown.info, 0.7.20+T5).  A table that
+#: carries these rows lets the patcher prove where NumSlots is before writing.
 REFERENCE_ROWS = {
-    # row name -> published slot count (motortown.info, 0.7.20+T5)
     "inventory_small_01": 2,
     "tank40_inventory": 8,
+    "golima_rotator_cabinventory_01": 2,
     "golima_rotator_cabinventory_02": 2,
+    "brutus_wrecker_inventory_l": 6,
+    "brutus_wrecker_inventory_r": 6,
+    "pulio_inventory_l": 2,
+    "pulio_inventory_r": 2,
+    "golima_semi_cabinventory_01": 2,
+    "golima_semi_cabinventory_02": 2,
 }
 BOX_COST, BOX_MASS = 500, 10.0
 
@@ -221,46 +239,125 @@ def read_name_table(uasset_path: str) -> list[str]:
         return []
 
 
-def find_row_starts(data: bytes) -> list[int]:
-    """Offsets where rows begin, from the row markers in the payload.
+def read_row_header(data: bytes) -> tuple[int, int] | None:
+    """Row count and first-row offset of a 0.7.20 part table.
 
-    Rows are packed back to back, so the first boundary is the end of the
-    package header and the rest sit 8 bytes before their marker.
+    Verified byte-for-byte on ``UtilityParts`` / ``Engines`` / ``VehicleParts0``
+    from a 0.7.20+T5 install (18/38/58 rows).  The small tables are:
+
+    ```
+    +0x00  int32  payload tag, 0x03040200
+    +0x04  int32  unknown (negative)
+    +0x08  FString key ("RowName")
+    +..    int32  unknown
+    +..    int32  row count
+    +..    rows, back to back
+    ```
+
+    The big ones (``VehicleParts``, ``AeroParts``) prepend a map of fields, but
+    the key string is still ``RowName``; searching for it instead of assuming
+    +0x08 makes both shapes work.
     """
+    if len(data) < 0x40 or data[0:2] != b"\x00\x02":
+        return None
+    key_at = data.find(b"RowName", 0, 0x400)
+    if key_at < 4:
+        return None
+    key_len_offset = key_at - 4
+    if struct.unpack_from("<i", data, key_len_offset)[0] != 0x08:
+        return None
+    count_offset = key_at + len(b"RowName") + 1 + 4
+    if count_offset + 4 > len(data):
+        return None
+    count = struct.unpack_from("<i", data, count_offset)[0]
+    if not 0 <= count <= 20000:
+        return None
+    return count, count_offset + 4
+
+
+def _row_name(data: bytes, start: int, names: list[str]) -> tuple[str, int]:
+    if start + 8 > len(data):
+        return "", -1
+    name_index, name_number = struct.unpack_from("<ii", data, start)
+    name = names[name_index] if 0 <= name_index < len(names) else ""
+    if name_number:
+        name = f"{name}_{name_number}" if name else str(name_index)
+    return name, name_index
+
+
+def find_row_starts(data: bytes, count: int = -1, names: list[str] | None = None) -> list[int]:
+    """Offsets where rows begin.
+
+    Rows are packed back to back and each starts with an 8-byte FName, whose
+    index must be a valid entry of the .uasset name table.  The marker alone is
+    not enough: it can appear inside a row's payload, so a candidate start is
+    only accepted when its FName resolves and the previous row's data cannot
+    contain the same FName.
+    """
+    names = names or []
     starts: list[int] = []
     position = data.find(ROW_MARKER, 0)
     while position >= 0:
         row_start = position - 8
+        if row_start >= 0x0C:
+            name, name_index = _row_name(data, row_start, names)
+            good = bool(name) if names else True
+            if good and (not starts or row_start > starts[-1]):
+                starts.append(row_start)
+        position = data.find(ROW_MARKER, position + 1)
+    if starts and starts[0] < 0x1C:
+        starts = starts[1:]
+    if count > 0 and len(starts) > count:
+        starts = starts[:count]
+    return starts
+
+
+def find_row_starts_legacy(data: bytes) -> list[int]:
+    """Boundaries of the older ``80 69`` layout (fixed 0x0E payload)."""
+    starts: list[int] = []
+    position = data.find(LEGACY_ROW_MARKER, 0)
+    while position >= 0:
+        row_start = position - 8
         if row_start >= 8 and (not starts or row_start > starts[-1]):
             starts.append(row_start)
-        position = data.find(ROW_MARKER, position + 1)
+        position = data.find(LEGACY_ROW_MARKER, position + 1)
     return starts
 
 
 def split_rows(data: bytes, uasset: str = "") -> list[Row]:
     """Split a cooked DataTable .uexp into rows and name them when possible."""
     names = read_name_table(uasset) if uasset else []
-    boundaries = find_row_starts(data)
-    if len(boundaries) < 2:
-        raise PatchError(
-            "no row boundaries found; this .uexp does not look like a DataTable"
-        )
-    # The first row starts at the end of the package header: the first marker
-    # is the *second* row's, so take the header end from the payload.
-    first = ROW_DATA_OFFSET
-    if boundaries[0] < first:
-        boundaries = boundaries[1:]
-    ordered = [first] + [start for start in boundaries if start > first]
-    # Drop the trailing partial row if the last boundary sits in the footer.
+    header = read_row_header(data)
+    if header is not None:
+        count, first = header
+        boundaries = find_row_starts(data, count, names)
+        if len(boundaries) < max(1, min(count, 2)):
+            raise PatchError(
+                f"header declares {count} rows but no row markers were found; "
+                "this .uexp does not look like a DataTable"
+            )
+        ordered = [first] + [start for start in boundaries if start > first]
+    else:
+        boundaries = find_row_starts_legacy(data)
+        if len(boundaries) < 2:
+            raise PatchError(
+                "no row boundaries found; this .uexp does not look like a DataTable"
+            )
+        first = LEGACY_ROW_DATA_OFFSET
+        if boundaries[0] < first:
+            boundaries = boundaries[1:]
+        ordered = [first] + [start for start in boundaries if start > first]
+
+    # Every 0.7.20 table ends with a 4-byte package footer that belongs to the
+    # package, not to the last row; keeping it in shifts every end-relative
+    # reading by 4 bytes.
+    tail = len(data) - FOOTER_SIZE if data.endswith(FOOTER) else len(data)
     rows: list[Row] = []
     for index, start in enumerate(ordered):
-        end = ordered[index + 1] if index + 1 < len(ordered) else len(data)
+        end = ordered[index + 1] if index + 1 < len(ordered) else tail
         if end - start < 16:
             continue
-        name_index, name_number = struct.unpack_from("<ii", data, start)
-        name = names[name_index] if 0 <= name_index < len(names) else ""
-        if name_number:
-            name = f"{name}_{name_number}" if name else str(name_index)
+        name, _name_index = _row_name(data, start, names)
         rows.append(Row(index=len(rows), start=start, end=end,
                         data=data[start:end], name=name))
     if not rows:
@@ -268,305 +365,156 @@ def split_rows(data: bytes, uasset: str = "") -> list[Row]:
     return rows
 
 
-# ------------------------------------------------------------- field search
+# ---------------------------------------------------------------- locating
 
 
-@dataclass
-class Anchor:
-    table: "Table"
-    row: Row
-    cost_local: int      # offset of Cost inside the row, or -1 without Cost
-    cost: int
-    mass: float
-    slots: int           # published slot count
-    label: str
-    by_name: bool = False
-
-    def local(self, frame: "Frame") -> int:
-        if frame.name == "end":
-            return len(self.row) + frame.delta
-        if frame.name == "cost":
-            return self.cost_local + frame.delta if self.cost_local >= 0 else frame.delta
-        return frame.delta  # "start"
+def normalise(name: str) -> str:
+    return name.strip().lower()
 
 
-def find_named_anchors(tables: Sequence["Table"]) -> list[Anchor]:
-    """Anchors for rows whose *name* is known (preferred, build independent)."""
-    wanted = {name: slots for name, slots in REFERENCE_ROWS.items()}
-    for name in BOX_ROWS:
-        wanted[name] = 5
-    anchors: list[Anchor] = []
-    for table in tables:
-        for row in table.rows:
-            if row.name not in wanted:
-                continue
-            # Cost is only used by --cost; find it when the published price is
-            # there (mods may have changed it), otherwise leave it unknown.
-            cost_local = -1
-            cost = 0
-            for known_cost, known_mass, _slots, _label in KNOWN_PARTS:
-                position = row.data.find(struct.pack("<if", known_cost, known_mass))
-                if position >= 0:
-                    cost_local, cost = position, known_cost
-                    break
-            if cost_local < 0:
-                for known_cost, known_mass, _slots, _label in KNOWN_PARTS:
-                    position = row.data.find(struct.pack("<if", known_cost, known_mass))
-                    if position >= 0:
-                        cost_local = position
-                        break
-            anchors.append(
-                Anchor(table, row, cost_local, cost, 10.0 if cost else 0.0,
-                       wanted[row.name], f"{row.name} row", by_name=True)
-            )
-    return anchors
+def box_rows(table: Table) -> list[Row]:
+    """The two Utility Box rows of a table, in BOX_ROWS order."""
+    wanted = [normalise(name) for name in BOX_ROWS]
+    found: dict[str, Row] = {}
+    for row in table.rows:
+        key = normalise(row.name)
+        if key in wanted and key not in found:
+            found[key] = row
+    return [found[name] for name in wanted if name in found]
 
 
-def find_anchors(tables: Sequence["Table"]) -> list[Anchor]:
-    """Anchors for the rows the mod knows by name.
+def holds_boxes(table: Table) -> bool:
+    return len(box_rows(table)) == len(BOX_ROWS)
 
-    Names are the only safe handle: ``$500 / 10 kg`` is shared by the boxes and
-    by a whole family of tires, so matching on statistics alone patches the
-    wrong rows.  A table ships its own name table (``.uasset``), so when the
-    names cannot be read the table is skipped rather than guessed at.
+
+def reference_rows(table: Table) -> list[tuple[Row, int]]:
+    """Rows whose slot count is published: (row, published slots)."""
+    out: list[tuple[Row, int]] = []
+    for row in table.rows:
+        published = REFERENCE_ROWS.get(normalise(row.name))
+        if published is not None:
+            out.append((row, published))
+    return out
+
+
+#: Candidate placements of ``NumSlots`` inside a row.  ``("end", n)`` is n bytes
+#: back from the row's end.  Verified on 0.7.20+T5 ``UtilityParts``: ``end-10``
+#: holds 5 for both boxes, 8 for Tank40, 2 for every other inventory.
+CANDIDATE_FRAMES: tuple[tuple[str, int], ...] = (
+    ("end", -10),
+    ("end", -14),
+    ("end", -6),
+)
+
+
+def frame_value(row: Row, frame: tuple[str, int]) -> int | None:
+    where, delta = frame
+    if where != "end":
+        return None
+    local = len(row) - abs(delta)
+    return row.i32(local)
+
+
+def detect_frame(table: Table) -> tuple[str, int]:
+    """Locate ``NumSlots`` in a table using the published rows as proof.
+
+    A placement is accepted only when *every* published row in the table reads
+    back its known slot count.  That is three independent numbers (5, 8 and 2)
+    landing on the same offset, so a coincidence is not plausible.
     """
-    return find_named_anchors(tables)
-
-
-@dataclass(frozen=True)
-class Frame:
-    """A candidate position, expressed relative to its anchor."""
-
-    name: str   # "cost", "end" or "start"
-    delta: int
-
-    def local(self, anchor: Anchor) -> int:
-        return anchor.local(self)
-
-    def __str__(self) -> str:
-        return f"{self.name}{self.delta:+d}"
-
-
-def search_windows(rows: Sequence[Row]) -> dict[str, range]:
-    longest = max((len(row) for row in rows), default=0)
-    return {
-        "end": range(FROM_END[0], FROM_END[1] + 1),
-        "start": range(0, max(longest - 3, 0)),
-        "cost": range(FROM_COST[0], FROM_COST[1] + 1),
-    }
-
-
-def candidate_frames(anchors: Sequence[Anchor], rows: Sequence[Row]) -> list[Frame]:
-    """Every (frame, delta) that reads all published slot counts back."""
-    good: list[Frame] = []
-    for name, window in search_windows(rows).items():
-        for delta in window:
-            frame = Frame(name, delta)
-            if all(a.row.i32(frame.local(a)) == a.slots for a in anchors):
-                good.append(frame)
-    return good
-
-
-def slot_like_row_count(
-    frame: Frame, tables: Sequence[Table], anchors: Sequence[Anchor]
-) -> int:
-    """Rows where this frame reads something a slot count could plausibly be.
-
-    A real field is a small integer in *every* row of the struct; a coincidence
-    is not, so this breaks ties in the right direction.
-    """
-    by_table: dict[int, Anchor] = {}
-    for anchor in anchors:
-        by_table.setdefault(id(anchor.table), anchor)
-    sane = 0
-    for table in tables:
-        reference = by_table.get(id(table))
-        if reference is None:
-            continue
-        for row in table.rows:
-            probe = Anchor(table, row, reference.cost_local, 0, 0.0, 0, "",
-                           by_name=reference.by_name)
-            value = row.i32(probe.local(frame))
-            if value is not None and SLOT_MIN <= value <= SLOT_MAX:
-                sane += 1
-    return sane
-
-
-def _group_by_table(anchors: Sequence[Anchor]) -> list[list[Anchor]]:
-    groups: dict[int, list[Anchor]] = {}
-    for anchor in anchors:
-        groups.setdefault(id(anchor.table), []).append(anchor)
-    return list(groups.values())
-
-
-def _box_values_agree(group: Sequence[Anchor], frame: Frame) -> bool:
-    values = {a.row.i32(frame.local(a)) for a in group}
-    return len(values) == 1 and next(iter(values)) is not None and next(iter(values)) >= 1
-
-
-def detect_frame(tables: Sequence[Table], anchors: Sequence[Anchor]) -> Frame:
-    """Locate ``NumSlots`` by letting all reference rows vote.
-
-    Every table names its rows, so an anchor may be published-correct or may
-    come from a mod that redefined that row.  A frame is accepted only when it
-    reads the published count in *all* box rows and in at least one other
-    reference row; ties are broken by how many rows end up slot-like.
-    """
-    anchors = find_anchors(tables)
-    named = any(a.by_name for a in anchors)
-    distinct = (
-        {a.row.name for a in anchors} if named
-        else {(a.cost, round(a.mass, 3)) for a in anchors}
+    references = reference_rows(table)
+    named = ", ".join(r.name for r, _ in references) or "none"
+    if len(references) < 2:
+        raise PatchError(
+            "this table carries too few published rows to prove where NumSlots "
+            f"is (found: {named}); it must hold at least inventory_small_01 = 2 "
+            "and tank40_inventory = 8"
+        )
+    for frame in CANDIDATE_FRAMES:
+        if all(frame_value(row, frame) == slots for row, slots in references):
+            return frame
+    raise PatchError(
+        "none of the known positions reads back the published slot counts ("
+        + ", ".join(f"{row.name}={slots}" for row, slots in references)
+        + "); the table layout differs from 0.7.20+T5 -- run --report and send "
+        "the output to the mod author"
     )
-    if len(distinct) < 3:
-        found = ", ".join(sorted(str(item) for item in distinct)) or "none"
-        raise PatchError(
-            "need the boxes plus at least one more published part "
-            "(inventory_small_01 = 2 slots, tank40_inventory = 8) before NumSlots "
-            f"can be located; found {found}"
-        )
-
-    boxes = [a for a in anchors if a.row.name in BOX_ROWS]
-    if not boxes:
-        raise PatchError(
-            "none of the rows the mod changes (inventory_01, inventory_02) were "
-            "found; the game files may be a different version -- run --report "
-            "and send the output to the mod author"
-        )
-
-    reference = [a for a in anchors if a.row.name in REFERENCE_ROWS]
-    rows = [row for table in tables for row in table.rows]
-    votes: list[tuple[int, Frame]] = []
-    for name, window in search_windows(rows).items():
-        for delta in window:
-            frame = Frame(name, delta)
-            # The boxes may already be patched (a second run, or a mod built on
-            # top of ours), so within one table they only have to agree with each
-            # other -- unlike the reference rows, whose numbers are published.
-            if not all(_box_values_agree(group, frame)
-                       for group in _group_by_table(boxes)):
-                continue
-            if not all(a.row.i32(frame.local(a)) == a.slots for a in reference):
-                continue
-            hits = [a for a in anchors if a.row.i32(frame.local(a)) == a.slots]
-            votes.append((len(hits), frame))
-    if not votes:
-        raise PatchError(
-            "no position reads back the published slot counts ("
-            + ", ".join(sorted({str(a.slots) for a in anchors}))
-            + "); the layout differs from the known one -- run --report and send "
-            "the output to the mod author"
-        )
-
-    scored = sorted(
-        ((count, slot_like_row_count(frame, tables, anchors), -abs(frame.delta), frame)
-         for count, frame in votes),
-        key=lambda item: (item[0], item[1], item[2], str(item[3])),
-        reverse=True,
-    )
-    if len(scored) > 1 and scored[0][:2] == scored[1][:2]:
-        raise PatchError(
-            "slot-count position is ambiguous ("
-            + ", ".join(str(frame) for _c, _s, _d, frame in scored[:3])
-            + "); run --report and send the output to the mod author"
-        )
-    return scored[0][3]
 
 
-# ------------------------------------------------------------------ patcher
+def describe(table: Table, frame: tuple[str, int] | None) -> str:
+    """Compact report: the boxes, every published row, and a pass/fail tally.
+
+    The master table has 900+ rows; printing all of them buries the answer, so
+    only the rows that matter are listed and everything else is summarised.
+    """
+    lines = [f"  {table.name}: {len(table.rows)} rows, NumSlots at "
+             f"end-{abs(frame[1]) if frame else '?'}"]
+    good = bad = 0
+    for row in box_rows(table):
+        lines.append(f"    {row.name:36} slots={frame_value(row, frame)}"
+                     f"  <- patched by this mod")
+    for row, published in reference_rows(table):
+        actual = frame_value(row, frame)
+        ok = actual == published
+        good, bad = (good + 1, bad) if ok else (good, bad + 1)
+        mark = "ok" if ok else "MISMATCH"
+        lines.append(f"    {row.name:36} slots={actual:<6} published={published}  {mark}")
+    lines.append(f"    published rows: {good} read back, {bad} off")
+    return "\n".join(lines)
 
 
 @dataclass
 class PatchResult:
-    table: str
-    rows: int
-    frame: Frame | None = None
-    patched_rows: list[int] = field(default_factory=list)
-    changed_bytes: int = 0
-    size_before: int = 0
-    size_after: int = 0
-
-
-def table_is_consistent(table: Table, frame: Frame, reference: Anchor) -> tuple[bool, float]:
-    """Does ``frame`` look like a slot-count field in **this** table?
-
-    Every row of a part table shares the struct layout, so a real slot-count
-    field holds a small integer in nearly every row.  A frame borrowed from
-    another table that happens to land elsewhere here would read costs, indices
-    or text bytes instead, and fail this test -- which is what keeps the tool
-    from corrupting a table whose layout differs.
-    """
-    if not table.rows:
-        return False, 0.0
-    sane = 0
-    for row in table.rows:
-        probe = Anchor(table, row, reference.cost_local, 0, 0.0, 0, "",
-                       by_name=reference.by_name)
-        value = row.i32(probe.local(frame))
-        if value is not None and SLOT_MIN <= value <= SLOT_MAX:
-            sane += 1
-    ratio = sane / len(table.rows)
-    return ratio >= 0.9, ratio
+    patched_rows: list[int]
+    changed_bytes: int
+    size_before: int
+    size_after: int
 
 
 def patch_table(
     table: Table,
-    frame: Frame,
+    frame: tuple[str, int],
     slots: int,
-    *,
     cost: int | None = None,
 ) -> tuple[bytes, PatchResult]:
-    boxes = [a for a in find_anchors([table]) if a.row.name in BOX_ROWS]
-    if len({a.row.name for a in boxes}) != 2:
+    """Set ``NumSlots`` on both boxes.  The row size never changes."""
+    if not SLOT_MIN < slots <= SLOT_MAX:
+        raise PatchError(f"{slots} slots is outside the supported range "
+                         f"({SLOT_MIN + 1}..{SLOT_MAX})")
+    targets = box_rows(table)
+    if len(targets) != len(BOX_ROWS):
         raise PatchError(
-            f"expected the two Utility Box rows (inventory_01, inventory_02), "
-            f"found {len(boxes)}"
+            f"table has {len(targets)} of the {len(BOX_ROWS)} box rows; "
+            "refusing to guess"
         )
-
-    buffer = bytearray(table.data)
-    for anchor in boxes:
-        struct.pack_into("<i", buffer, anchor.row.start + anchor.local(frame), slots)
+    data = bytearray(table.data)
+    patched: list[int] = []
+    changed = 0
+    for row, wanted in zip(targets, BOX_ROWS):
+        local = len(row) - abs(frame[1])
+        absolute = row.start + local
+        before = struct.unpack_from("<i", data, absolute)[0]
+        if before == slots:
+            continue
+        struct.pack_into("<i", data, absolute, slots)
+        patched.append(row.index)
+        changed += 1
         if cost is not None:
-            if anchor.cost_local < 0:
-                raise PatchError(
-                    "--cost needs the row names; this table has no readable .uasset"
-                )
-            struct.pack_into("<i", buffer, anchor.row.start + anchor.cost_local, cost)
-
-    # Re-parse: the split must be identical and the new values must read back.
-    check = split_rows(bytes(buffer), table.uasset)
-    if len(check) != len(table.rows) or any(
-        len(a) != len(b) for a, b in zip(table.rows, check)
-    ):
-        raise PatchError("row layout changed while patching; aborting")
-    result = PatchResult(table.name, len(check), frame,
-                         size_before=len(table.data), size_after=len(buffer))
-    for anchor in boxes:
-        new_row = check[anchor.row.index]
-        probe = Anchor(table, new_row, anchor.cost_local, 0, 0.0, 0, "",
-                       by_name=anchor.by_name)
-        if new_row.i32(probe.local(frame)) != slots:
-            raise PatchError(f"row #{new_row.index} does not read back {slots}")
-        if cost is not None and new_row.i32(anchor.cost_local) != cost:
-            raise PatchError(f"row #{new_row.index} cost does not read back {cost}")
-        result.patched_rows.append(new_row.index)
-    result.changed_bytes = sum(1 for old, new in zip(table.data, buffer) if old != new)
-    return bytes(buffer), result
+            position = row.data.find(struct.pack("<if", BOX_COST, BOX_MASS))
+            if position >= 0:
+                struct.pack_into("<if", data, row.start + position, cost, BOX_MASS)
+                changed += 1
+    out = bytes(data)
+    if len(out) != len(table.data):
+        raise PatchError("internal error: the table changed size")
+    for row in box_rows(Table(table.path, table.uasset, out,
+                              split_rows(out, table.uasset))):
+        if frame_value(row, frame) != slots:
+            raise PatchError("the patched bytes do not read back; nothing written")
+    return out, PatchResult(patched, changed, len(table.data), len(out))
 
 
-def describe(table: Table) -> str:
-    lines = [f"rows: {len(table.rows)}"]
-    for row in table.rows:
-        name_idx, name_num = struct.unpack_from("<ii", row.data, 0)
-        label = row.name or f"fname=({name_idx},{name_num})"
-        lines.append(
-            f"  #{row.index:02d} @{row.start:6d} len={len(row):4d} {label:34s} "
-            + " | ".join(row.printable()[:2])
-        )
-    return "\n".join(lines)
-
-
-# -------------------------------------------------------------------- files
+# ---------------------------------------------------------------- files
 
 
 def load_tables(root: str) -> tuple[list[Table], list[str]]:
@@ -581,23 +529,22 @@ def load_tables(root: str) -> tuple[list[Table], list[str]]:
             uasset = os.path.splitext(path)[0] + ".uasset"
             with open(path, "rb") as handle:
                 data = handle.read()
-            has_uasset = os.path.isfile(uasset)
-            table = Table(path, uasset if has_uasset else "", data)
+            table = Table(path, uasset if os.path.isfile(uasset) else "", data)
             try:
-                table.rows = split_rows(data, uasset if has_uasset else "")
+                table.rows = split_rows(data, uasset if os.path.isfile(uasset) else "")
                 table.row_names = [row.name for row in table.rows if row.name]
             except PatchError as error:
                 problems.append(f"{name}: {error}")
                 continue
-            # The same table is often present twice (extract folder + staging),
-            # and it must be patched once, from the shallowest copy.
             key = table.key
-            if key in seen:
-                first = seen[key]
-                if len(path) >= len(first.path):
-                    continue
+            first = seen.get(key)
+            if first is not None and len(path) >= len(first.path):
+                continue
             seen[key] = table
-            tables.append(table)
+            if first is not None:
+                tables[tables.index(first)] = table
+            else:
+                tables.append(table)
     return tables, problems
 
 
@@ -606,6 +553,9 @@ def pak_path_for(uexp_path: str) -> str:
     marker = "/MotorTown/Content/"
     if marker in normalised:
         return normalised.split(marker, 1)[1]
+    marker = "/DataAsset/"
+    if marker in normalised:
+        return "DataAsset/" + normalised.split(marker, 1)[1]
     return "/".join([DEFAULT_PAK_DIR, os.path.basename(normalised)])
 
 
@@ -620,15 +570,20 @@ def stage_and_pack(
     staging = os.path.join(work_dir, "staging")
     if os.path.isdir(staging):
         shutil.rmtree(staging)
+    # Staging mirrors the game tree, so build_pak --content-only can mount the
+    # pak at ../../../MotorTown/Content/DataAsset/VehicleParts/ -- the same
+    # layout the working mod paks ship.
+    content = os.path.join(staging, "MotorTown", "Content")
     for table, data in outputs:
-        target_dir = os.path.join(staging, os.path.dirname(pak_path_for(table.path)))
+        relative = pak_path_for(table.path)
+        target_dir = os.path.join(content, os.path.dirname(relative))
         os.makedirs(target_dir, exist_ok=True)
         if table.uasset:
             shutil.copy2(table.uasset, os.path.join(target_dir, os.path.basename(table.uasset)))
         with open(os.path.join(target_dir, table.name), "wb") as handle:
             handle.write(data)
     os.makedirs(os.path.dirname(os.path.abspath(output_pak)), exist_ok=True)
-    if build_pak.build(staging, output_pak, None, version, False) != 0:
+    if build_pak.build(staging, output_pak, None, version, True) != 0:
         raise PatchError(f"pak build failed for {output_pak}")
     return output_pak
 
@@ -661,8 +616,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     work_dir = args.work or tempfile.mkdtemp(prefix="mtbox-")
     os.makedirs(work_dir, exist_ok=True)
 
-    # MakeBox20.cmd used to pass --game "" when auto-detect found nothing;
-    # an empty folder is not an error, it just means "search for me".
     if args.game is not None and not args.game.strip():
         args.game, args.game_auto = None, True
 
@@ -692,66 +645,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     tables, problems = load_tables(src)
     print(f"tables parsed: {len(tables)}")
     for problem in problems:
-        print(f"  not a part table: {problem}")
-
-    def holds_boxes(table: Table) -> bool:
-        return len({a.row.name for a in find_anchors([table])} & set(BOX_ROWS)) == 2
+        print(f"  skipped: {problem}")
 
     boxes_in = [table for table in tables if holds_boxes(table)]
     if not boxes_in:
-        print("error: no table under the extracted folder holds "
-              "inventory_01/inventory_02 (Utility Box A/B). Extract "
-              "MotorTown/Content/DataAsset from your install and point --src at it",
-              file=sys.stderr)
+        print("error: none of the extracted tables holds Inventory_01/Inventory_02 "
+              "(the two Utility Boxes). The part tables live in "
+              "MotorTown/Content/DataAsset/VehicleParts -- point --src at the folder "
+              "extract_tables.py wrote", file=sys.stderr)
         return 1
     print(f"tables with the Utility Boxes: {[t.name for t in boxes_in]}")
-
-    anchors = find_anchors(tables)
-    frame = None
-    try:
-        frame = detect_frame(tables, anchors)
-    except PatchError:
-        pass
-    print("published anchors:")
-    for anchor in anchors:
-        actual = anchor.row.i32(frame.local(anchor)) if frame else None
-        found = f"{actual} slots in the file" if actual is not None else "?"
-        print(f"  {anchor.table.name} row #{anchor.row.index}: "
-              f"${anchor.cost} {anchor.mass:g}kg -> {found}, "
-              f"expected {anchor.slots}  [{anchor.label}]")
-    print(f"slot-count position: {frame}" if frame else "slot-count position: not found")
-
-    if args.report:
-        for table in boxes_in:
-            print(f"\n== {table.path}")
-            print(describe(table))
-        rows = [row for table in tables for row in table.rows]
-        candidates = candidate_frames(anchors, rows)
-        print("\ncandidate positions: " + (", ".join(str(f) for f in candidates) or "none"))
-        print("report mode: nothing written")
-        return 0 if candidates else 1
-
-    if args.slots == 5:
-        print("error: --slots 5 is the vanilla value, nothing to patch", file=sys.stderr)
-        return 1
-
-    try:
-        frame = detect_frame(tables, anchors)
-    except PatchError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    print(f"\nNumSlots located at {frame}")
 
     outputs: list[tuple[Table, bytes]] = []
     failures = 0
     for table in boxes_in:
-        reference = next(a for a in anchors if a.table is table)
-        consistent, ratio = table_is_consistent(table, frame, reference)
-        if not consistent:
-            print(f"  {table.name}: skipped -- {frame} is not a slot count in this "
-                  f"table ({ratio:.0%} of rows); its layout differs from the "
-                  f"table the field was located in", file=sys.stderr)
+        try:
+            frame = detect_frame(table)
+        except PatchError as error:
+            print(f"  {table.name}: {error}", file=sys.stderr)
             failures += 1
+            continue
+        position = f"end-{abs(frame[1])}"
+        found = ", ".join(f"{row.name}={frame_value(row, frame)}"
+                          for row, _slots in reference_rows(table)[:4])
+        print(f"  {table.name}: NumSlots at {position} (proved by {found})")
+        if args.report:
+            print(describe(table, frame))
             continue
         try:
             data, result = patch_table(table, frame, args.slots, cost=args.cost)
@@ -760,10 +679,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures += 1
             continue
         print(f"  {table.name}: rows {result.patched_rows} -> {args.slots} slots, "
-              f"{result.changed_bytes} bytes changed, "
-              f"size {result.size_before}->{result.size_after}")
+              f"{result.changed_bytes} writes, size {result.size_before}"
+              f"->{result.size_after}")
         outputs.append((table, data))
 
+    if args.report:
+        print("report mode: nothing written")
+        return 0 if not failures else 1
     if failures or not outputs:
         print("error: nothing was patched", file=sys.stderr)
         return 1

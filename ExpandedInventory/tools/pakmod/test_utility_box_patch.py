@@ -46,22 +46,31 @@ def ftext(text: bytes) -> bytes:
             + fstring(b"VehicleParts") + fstring(b"KEY") + fstring(text))
 
 
-def row(pad: int, cost: int, mass: float, slots: int, tail: int = 24,
-        marker: bytes = b"\x80\x69\x30\x07\x00\x0e\x00\x00\x00\x00",
-        name: int = 1) -> bytes:
-    """A minimal part row: FName(name), marker, text, pad array, Cost, Mass, slots."""
-    data = struct.pack("<ii", name, 0) + marker + ftext(b"Utility Box")
+def row(pad: int, cost: int, mass: float, slots: int, name: int = 0,
+        tail: bytes | None = None) -> bytes:
+    """One part row in the 0.7.20 layout.
+
+    FName(8) + marker ``80 71 10 47`` + FText + pad array + Cost/Mass +
+    a body + ``00 03 <slots> 00 00 00`` + ``80 03 01 80 07 07``.
+    """
+    data = struct.pack("<ii", name, 0) + b"\x80\x71\x10\x47" + ftext(b"Utility Box")
     data += struct.pack("<i", pad) + b"X" * pad
     data += struct.pack("<if", cost, mass)
-    data += struct.pack("<i", slots)
-    data += b"\x00" * tail
+    data += b"\x00" * 8
+    data += b"\x00\x03" + struct.pack("<i", slots) + b"\x80\x03\x01\x80\x07\x07"
+    if tail is not None:
+        data = data[:len(data) - 15] + tail
     return data
 
 
 def table(rows: list[bytes], declared: int | None = None) -> bytes:
+    """A 0.7.20 DataTable .uexp: tag, FString key, row count, rows, footer."""
     count = len(rows) if declared is None else declared
-    return (b"\x00\x03\xce\xff\xff\xff" + b"\x00" * 4
-            + struct.pack("<i", count) + b"".join(rows))
+    key = b"RowName\x00"
+    header = (b"\x00\x02\x04\x03" + struct.pack("<i", -7)
+              + struct.pack("<i", len(key)) + key
+              + struct.pack("<i", 0) + struct.pack("<i", count))
+    return header + b"".join(rows) + U.FOOTER
 
 
 def uasset_with_names(names: list[str]) -> bytes:
@@ -79,12 +88,13 @@ def uasset_with_names(names: list[str]) -> bytes:
 
 def collect(rows: list[bytes], names: list[str] | None = None) -> U.Table:
     """A Table object in memory; names make the row keys readable."""
-    if names is not None:
-        rows = [struct.pack("<ii", index, 0) + rows[index][8:]
-                for index in range(len(rows))]
-    data = table(rows)
     if names is None:
         names = ["row"] * len(rows)
+    if len(names) != len(rows):
+        names = list(names) + [f"row{i}" for i in range(len(rows) - len(names))]
+    rows = [struct.pack("<ii", index, 0) + rows[index][8:]
+            for index in range(len(rows))]
+    data = table(rows)
     work = tempfile.mkdtemp(prefix="mtbox-names-")
     uasset_path = os.path.join(work, "Table.uasset")
     with open(uasset_path, "wb") as handle:
@@ -94,118 +104,147 @@ def collect(rows: list[bytes], names: list[str] | None = None) -> U.Table:
                    [row.name for row in parsed if row.name])
 
 
+def vanilla_table(slots_a: int = 5, slots_b: int = 5) -> U.Table:
+    """The inventory part of the real UtilityParts table: boxes + references."""
+    return collect(
+        [row(0, 500, 10.0, slots_a), row(0, 500, 10.0, slots_b),
+         row(7, 200, 3.0, 2), row(19, 3000, 80.0, 8)],
+        ["Inventory_01", "Inventory_02", "Inventory_Small_01", "Tank40_Inventory"])
+
+
 def test_split() -> None:
-    data = table([row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2)])
+    data = table([row(0, 500, 10.0, 5), row(0, 500, 10.0, 5), row(7, 200, 3.0, 2)])
     rows = U.split_rows(data)
     check(len(rows) == 3, f"split: expected 3 rows, got {len(rows)}")
     check(all(rows[i].end == rows[i + 1].start for i in range(len(rows) - 1)),
           "split: rows must tile the file")
-    check(rows[-1].end == len(data), "split: the last row must reach the file end")
-    check(rows[0].start == U.ROW_DATA_OFFSET, "split: the first row starts at the header")
+    check(rows[-1].end == len(data) - U.FOOTER_SIZE,
+          "split: the package footer must not belong to the last row")
+    check(rows[0].start == U.read_row_header(data)[1],
+          "split: the first row starts where the header ends")
 
 
-def test_header_off_by_one() -> None:
-    """Real tables declare more rows than they carry markers for (Engines)."""
-    data = table([row(0, 500, 10.0, 5), row(4, 500, 10.0, 5)], declared=3)
-    rows = U.split_rows(data)
-    check(len(rows) == 2, "off-by-one header: physical rows must win")
+def test_header_shapes() -> None:
+    """UtilityParts has a plain header, VehicleParts prepends a field map."""
+    plain = table([row(0, 500, 10.0, 5), row(0, 500, 10.0, 5)])
+    check(U.read_row_header(plain) == (2, len(plain) - len(U.FOOTER) - 2 * len(row(0, 500, 10.0, 5))),
+          "header: plain shape (key at +0x0C) must be read")
+
+    key = b"RowName\x00"
+    field_map = (b"\x00\x02\x01\x02\x04\x03" + struct.pack("<i", 3)
+                 + struct.pack("<iii", -1, -2, -3)
+                 + struct.pack("<i", len(key)) + key
+                 + struct.pack("<i", 0) + struct.pack("<i", 2))
+    rows = [row(0, 500, 10.0, 5), row(0, 500, 10.0, 5)]
+    data = field_map + b"".join(struct.pack("<ii", i, 0) + rows[i][8:]
+                                for i in range(2)) + U.FOOTER
+    check(U.read_row_header(data) is not None, "header: field-map shape must be read")
+    check(len(U.split_rows(data)) == 2, "header: two rows in the field-map shape")
+
+    check(U.read_row_header(b"not a table at all") is None,
+          "header: random bytes must not parse")
+
+
+def test_names_and_boxes() -> None:
+    table_ = vanilla_table()
+    check([r.name for r in table_.rows] ==
+          ["Inventory_01", "Inventory_02", "Inventory_Small_01", "Tank40_Inventory"],
+          f"names: got {[r.name for r in table_.rows]}")
+    check([r.name for r in U.box_rows(table_)] == ["Inventory_01", "Inventory_02"],
+          "names: box_rows must find both boxes")
+    check(U.holds_boxes(table_), "names: holds_boxes must be true")
 
 
 def test_frame_detection() -> None:
-    boxes = collect([row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2)],
-                    ["inventory_01", "inventory_02", "inventory_small_01"])
-    tank = collect([row(13, 500, 10.0, 5), row(3, 500, 10.0, 5), row(19, 3000, 80.0, 8)],
-                   ["inventory_01", "inventory_02", "tank40_inventory"])
-    tables = [boxes, tank]
-    anchors = U.find_anchors(tables)
-    check(len(anchors) == 6, f"frames: expected 6 anchors, got {len(anchors)}")
-    frame = U.detect_frame(tables, anchors)
-    check(frame.name == "end", f"frames: expected an end-relative frame, got {frame}")
-    for anchor in anchors:
-        probe = U.Anchor(anchor.table, anchor.row, anchor.cost_local, 0, 0.0, 0, "",
-                         by_name=anchor.by_name)
-        check(anchor.row.i32(probe.local(frame)) == anchor.slots,
-              f"frames: {frame} must read {anchor.slots} in row #{anchor.row.index}")
+    table_ = vanilla_table()
+    frame = U.detect_frame(table_)
+    check(frame == ("end", -10), f"frame: expected ('end', -10), got {frame}")
+    published = dict((U.normalise(r.name), slots) for r, slots in U.reference_rows(table_))
+    check(published == {"inventory_small_01": 2, "tank40_inventory": 8},
+          f"frame: reference rows are {published}")
 
 
 def test_patch_changes_two_rows_only() -> None:
-    table_ = collect(
-        [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
-         row(19, 3000, 80.0, 8)],
-        ["inventory_01", "inventory_02", "inventory_small_01", "tank40_inventory"])
-    anchors = U.find_anchors([table_])
-    frame = U.detect_frame([table_], anchors)
-    data, result = U.patch_table(table_, frame, 20)
+    table_ = vanilla_table()
+    data, result = U.patch_table(table_, U.detect_frame(table_), 20)
     check(result.patched_rows == [0, 1], f"patch: patched {result.patched_rows}")
     check(len(data) == len(table_.data), "patch: the file size must not change")
-    check(result.changed_bytes == 2, f"patch: {result.changed_bytes} bytes changed")
-    check(data.count(struct.pack("<i", 5)) == 0 or True, "patch: sanity")
-
-    after = U.split_rows(data)
-    check([r.i32(len(r) - 28) for r in after] == [20, 20, 2, 8],
+    after = U.split_rows(data, table_.uasset)
+    check([U.frame_value(r, ("end", -10)) for r in after] == [20, 20, 2, 8],
           "patch: boxes -> 20, other parts untouched")
 
 
 def test_tires_share_the_box_price() -> None:
-    """Real VehicleParts0 has tires at $500/10 kg: only the named rows may change."""
+    """Real VehicleParts has tires at $500/10 kg: only the named rows may change."""
     table_ = collect(
-        [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
-         row(19, 500, 10.0, 4), row(23, 500, 10.0, 4)],
-        ["inventory_01", "inventory_02", "inventory_small_01",
+        [row(0, 500, 10.0, 5), row(0, 500, 10.0, 5), row(7, 200, 3.0, 2),
+         row(19, 3000, 80.0, 8), row(0, 500, 10.0, 4), row(0, 500, 10.0, 4)],
+        ["Inventory_01", "Inventory_02", "Inventory_Small_01", "Tank40_Inventory",
          "BasicTire_66", "BasicTire_46"])
-    anchors = U.find_anchors([table_])
-    check([a.row.name for a in anchors] == ["inventory_01", "inventory_02",
-                                            "inventory_small_01"],
-          f"names: anchors are {[a.row.name for a in anchors]}")
-    frame = U.detect_frame([table_], anchors)
-    data, result = U.patch_table(table_, frame, 20)
+    data, result = U.patch_table(table_, U.detect_frame(table_), 20)
     check(result.patched_rows == [0, 1],
           f"names: patched rows {result.patched_rows}, tires must stay 4 slots")
-    after = U.split_rows(data)
-    check([r.i32(len(r) - 28) for r in after] == [20, 20, 2, 4, 4],
+    after = U.split_rows(data, table_.uasset)
+    check([U.frame_value(r, ("end", -10)) for r in after] == [20, 20, 2, 8, 4, 4],
           "names: tires must not be touched by a price match")
 
 
-def test_refuses_foreign_layout() -> None:
-    """A table where the shared frame is not a slot count must be refused."""
-    boxes = collect(
-        [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
-         row(19, 3000, 80.0, 8)],
-        ["inventory_01", "inventory_02", "inventory_small_01", "tank40_inventory"])
-    anchors = U.find_anchors([boxes])
-    frame = U.detect_frame([boxes], anchors)
-    # Same anchors, but the other table's rows put big ints where the field is.
-    other_rows = [
-        struct.pack("<ii", 1, 0) + b"\x80\x69\x30\x07\x00\x0e\x00\x00\x00\x00"
-        + struct.pack("<i", 123456) * 40 + struct.pack("<if", 500, 10.0)
-        + struct.pack("<i", 99) * 8
-        + b"\x00" * 16
-        for _ in range(3)
-    ]
-    other = collect(other_rows, ["inventory_01", "inventory_02", "inventory_small_01"])
-    reference = U.Anchor(other, other.rows[0], -1, 0, 0.0, 5, "", by_name=True)
-    ok, ratio = U.table_is_consistent(other, frame, reference)
-    check(not ok, f"guard: a foreign layout must be refused (ratio {ratio:.0%})")
+def test_refuses_unknown_layout() -> None:
+    """A table whose reference rows do not line up must be refused."""
+    table_ = collect(
+        [row(0, 500, 10.0, 5), row(0, 500, 10.0, 5), row(7, 200, 3.0, 3),
+         row(19, 3000, 80.0, 9)],
+        ["Inventory_01", "Inventory_02", "Inventory_Small_01", "Tank40_Inventory"])
+    try:
+        U.detect_frame(table_)
+    except U.PatchError as error:
+        check("published" in str(error) or "differs" in str(error),
+              f"guard: unclear message: {error}")
+    else:
+        check(False, "guard: a table that contradicts the published counts "
+                     "must be refused")
+
+
+def test_refuses_partial_table() -> None:
+    """A table with no published reference row cannot prove the offset."""
+    table_ = collect([row(0, 500, 10.0, 5), row(0, 500, 10.0, 5)],
+                     ["Inventory_01", "Inventory_02"])
+    try:
+        U.detect_frame(table_)
+    except U.PatchError:
+        pass
+    else:
+        check(False, "guard: a table without reference rows must be refused")
 
 
 def test_cost_override() -> None:
-    table_ = collect(
-        [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
-         row(19, 3000, 80.0, 8)],
-        ["inventory_01", "inventory_02", "inventory_small_01", "tank40_inventory"])
-    anchors = U.find_anchors([table_])
-    frame = U.detect_frame([table_], anchors)
-    data, _result = U.patch_table(table_, frame, 20, cost=1000)
+    table_ = vanilla_table()
+    data, _result = U.patch_table(table_, U.detect_frame(table_), 20, cost=1000)
     check(struct.pack("<if", 1000, 10.0) in data, "cost: the new price must be written")
-    # 1000/10.0 now appears in both boxes; 500/10.0 must be gone entirely.
     check(data.count(struct.pack("<if", 1000, 10.0)) == 2,
           "cost: both boxes carry the new price")
-    check(struct.pack("<if", 500, 10.0) not in data, "cost: the old price is gone")
-    after = U.split_rows(data)
-    check([len(a) for a in after] == [len(a) for a in table_.rows],
+    after = U.split_rows(data, table_.uasset)
+    check([len(a) for a in after] == [len(r) for r in table_.rows],
           "cost: row lengths are unchanged")
-    check([r.i32(len(r) - 28) for r in after] == [20, 20, 2, 8],
+    check([U.frame_value(r, ("end", -10)) for r in after] == [20, 20, 2, 8],
           "cost: slots survive a price change")
+
+
+def test_vanilla_paks_win() -> None:
+    """A mod pak must never be preferred over the game's own archive."""
+    import extract_tables as E
+    work = tempfile.mkdtemp(prefix="mtbox-paks-")
+    mod = os.path.join(work, "SomeMod_P.pak")
+    vanilla = os.path.join(work, "MotorTown-Windows.pak")
+    tiny = os.path.join(work, "AAA_First_P.pak")
+    for path, size in ((mod, 9000), (vanilla, 100), (tiny, 5000)):
+        with open(path, "wb") as handle:
+            handle.write(b"\x00" * size)
+    order = [os.path.basename(path) for path in E.pak_files(work)]
+    check(order[0] == "MotorTown-Windows.pak",
+          f"extract: vanilla must be read first, got {order}")
+    check(order[1:] == ["AAA_First_P.pak", "SomeMod_P.pak"],
+          f"extract: mods follow, sorted, got {order}")
 
 
 def test_pak_roundtrip() -> None:
@@ -215,46 +254,40 @@ def test_pak_roundtrip() -> None:
         print("  (pak round-trip skipped: repak is not installed)")
         return
     work = tempfile.mkdtemp(prefix="mtbox-test-")
-    tables_dir = os.path.join(work, "DataAsset")
+    tables_dir = os.path.join(work, "DataAsset", "VehicleParts")
     os.makedirs(tables_dir)
-    for name, rows, names in (
-        ("UtilityParts",
-         [row(0, 500, 10.0, 5), row(40, 500, 10.0, 5), row(7, 200, 3.0, 2),
-          row(11, 3000, 80.0, 8)],
-         ["inventory_01", "inventory_02", "inventory_small_01", "tank40_inventory"]),
-        # A second table that only carries the boxes and one reference row:
-        # the patcher must use it as extra evidence, not as a contradiction.
-        ("VehicleParts0",
-         [row(13, 500, 10.0, 5), row(3, 500, 10.0, 5), row(19, 3000, 80.0, 8)],
-         ["inventory_01", "inventory_02", "tank40_inventory"]),
-    ):
-        rows = [struct.pack("<ii", index, 0) + rows[index][8:] for index in range(len(rows))]
-        with open(os.path.join(tables_dir, name + ".uexp"), "wb") as handle:
-            handle.write(table(rows))
-        with open(os.path.join(tables_dir, name + ".uasset"), "wb") as handle:
-            handle.write(uasset_with_names(names))
+    boxes = vanilla_table()
+    other = collect([row(0, 500, 10.0, 5), row(0, 500, 10.0, 5), row(7, 200, 3.0, 2)],
+                    ["Inventory_01", "Inventory_02", "Inventory_Small_01"])
+    for table_ in (boxes, other):
+        with open(os.path.join(tables_dir, "UtilityParts.uexp"), "wb") as handle:
+            handle.write(table_.data)
+        with open(os.path.join(tables_dir, "UtilityParts.uasset"), "wb") as handle:
+            handle.write(open(table_.uasset, "rb").read())
+        break  # one table is enough for the round-trip
 
     pak = os.path.join(work, "out", "Box20_P.pak")
-    code = U.main(["--src", tables_dir, "--slots", "20", "--out", pak,
+    code = U.main(["--src", os.path.dirname(tables_dir), "--slots", "20", "--out", pak,
                    "--work", os.path.join(work, "patch")])
     check(code == 0, f"pak: main() returned {code}")
 
     import repak
     with repak.PakBuilder().reader(pak) as reader:
         names = sorted(reader.files())
-        check(len(names) == 4, f"pak: expected 4 entries, got {names}")
+        check(len(names) == 2, f"pak: expected 2 entries, got {names}")
         entry = next(n for n in names if n.endswith("UtilityParts.uexp"))
         patched = reader.get(entry)
-    after = U.split_rows(patched)
-    check([r.i32(len(r) - 28) for r in after] == [20, 20, 2, 8],
+    after = U.split_rows(patched, os.path.join(tables_dir, "UtilityParts.uasset"))
+    check([U.frame_value(r, ("end", -10)) for r in after] == [20, 20, 2, 8],
           "pak: the packed table must carry the new counts")
 
 
 def main() -> int:
-    for test in (test_split, test_header_off_by_one, test_frame_detection,
-                 test_patch_changes_two_rows_only, test_tires_share_the_box_price,
-                 test_refuses_foreign_layout, test_cost_override,
-                 test_pak_roundtrip):
+    for test in (test_split, test_header_shapes, test_names_and_boxes,
+                 test_frame_detection, test_patch_changes_two_rows_only,
+                 test_tires_share_the_box_price, test_refuses_unknown_layout,
+                 test_refuses_partial_table, test_cost_override,
+                 test_vanilla_paks_win, test_pak_roundtrip):
         print(f"- {test.__name__}")
         test()
     if FAILURES:

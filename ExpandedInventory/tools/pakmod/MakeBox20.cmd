@@ -114,7 +114,7 @@ echo The pak was NOT built. Read the messages above.
 echo.
 echo If it says the part tables could not be located, run this instead and
 echo send the output back:
-echo    %PY% utility_box_patch.py --game "%GAME%" --report
+echo    %PY% utility_box_patch.py --src "%GAME%\ExpandedInventory\tools\pakmod\build\box%SLOTS%\vanilla" --report
 echo If the game folder was wrong, delete game_path.txt in this folder and run
 echo this file again.
 
