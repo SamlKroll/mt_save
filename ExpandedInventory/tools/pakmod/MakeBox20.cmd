@@ -19,8 +19,10 @@ cd /d "%~dp0"
 set GAME=%~1
 set SLOTS=20
 set COST=
+set ALL=
 if not "%BOX_SLOTS%"=="" set SLOTS=%BOX_SLOTS%
 if not "%BOX_COST%"=="" set COST=--cost %BOX_COST%
+if not "%BOX_ALL%"=="" set ALL=--all
 
 echo.
 echo === Utility Box mod builder ===========================================
@@ -96,7 +98,7 @@ set FLAGS=--game "%GAME%"
 :build
 echo Building UtilityBox%SLOTS%_P.pak ...
 echo.
-%PY% utility_box_patch.py %FLAGS% --slots %SLOTS% %COST% ^
+%PY% utility_box_patch.py %FLAGS% --slots %SLOTS% %COST% %ALL% ^
       --out UtilityBox%SLOTS%_P.pak --work build\box%SLOTS%
 if errorlevel 1 goto :failed
 

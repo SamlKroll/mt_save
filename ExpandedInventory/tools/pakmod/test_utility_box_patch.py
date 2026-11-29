@@ -189,6 +189,33 @@ def test_tires_share_the_box_price() -> None:
           "names: tires must not be touched by a price match")
 
 
+def test_all_containers() -> None:
+    """--all raises every inventory row and leaves the rest alone."""
+    table_ = collect(
+        [row(0, 500, 10.0, 5), row(0, 500, 10.0, 5), row(7, 200, 3.0, 2),
+         row(19, 3000, 80.0, 8), row(0, 100, 5.0, 6), row(0, 100, 5.0, 2),
+         row(0, 500, 10.0, 4), row(0, 1000, 20.0, 0), row(0, 4000, 300.0, 0)],
+        ["Inventory_01", "Inventory_02", "Inventory_Small_01", "Tank40_Inventory",
+         "Brutus_Wrecker_Inventory_L", "Pulio_Inventory_L",
+         "BasicTire_66", "FuelTank_01", "Lomax_DeckRamp_01"])
+    targets = U.inventory_rows(table_)
+    names = [r.name for r in targets]
+    check(names == ["Inventory_01", "Inventory_02", "Inventory_Small_01",
+                    "Tank40_Inventory", "Brutus_Wrecker_Inventory_L",
+                    "Pulio_Inventory_L"],
+          f"all: inventory_rows picked {names}")
+
+    data, result = U.patch_table(table_, U.detect_frame(table_), 50,
+                                 targets=targets)
+    check(result.patched_rows == [0, 1, 2, 3, 4, 5],
+          f"all: patched {result.patched_rows}")
+    check(len(data) == len(table_.data), "all: the file size must not change")
+    after = U.split_rows(data, table_.uasset)
+    check([U.frame_value(r, ("end", -10)) for r in after] ==
+          [50, 50, 50, 50, 50, 50, 4, 0, 0],
+          "all: containers -> 50, attachments/fuel tank untouched")
+
+
 def test_refuses_unknown_layout() -> None:
     """A table whose reference rows do not line up must be refused."""
     table_ = collect(
@@ -286,7 +313,8 @@ def main() -> int:
     for test in (test_split, test_header_shapes, test_names_and_boxes,
                  test_frame_detection, test_patch_changes_two_rows_only,
                  test_tires_share_the_box_price, test_refuses_unknown_layout,
-                 test_refuses_partial_table, test_cost_override,
+                 test_refuses_partial_table, test_all_containers,
+                 test_cost_override,
                  test_vanilla_paks_win, test_pak_roundtrip):
         print(f"- {test.__name__}")
         test()

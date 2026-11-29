@@ -88,6 +88,10 @@ python3 utility_box_patch.py --game "D:/Steam/steamapps/common/Motor Town" \
 python3 utility_box_patch.py --src build/vanilla --slots 20 \
     --out UtilityBox20_P.pak --work build/box20
 
+# все контейнеры до 50 слотов (не только A/B)
+python3 utility_box_patch.py --src build/vanilla --slots 50 --all \
+    --out UtilityBox50_P.pak --work build/box50
+
 # только посмотреть, что нашлось (ничего не пишет)
 python3 utility_box_patch.py --game "..." --report
 ```
@@ -109,6 +113,10 @@ python3 utility_box_patch.py --game "..." --report
 * правятся все таблицы, где нашлись оба ящика: в 0.7.20 это `UtilityParts`
   (18 строк) и `VehicleParts` (889 строк, мастер-таблица). Какая из них
   читается магазином, заранее неизвестно, поэтому обе;
+* `--all` поднимает **все** контейнеры, а не только два Utility Box: в
+  `UtilityParts` таких строк 13 (`Inventory_01/02`, `Inventory_Small_01`,
+  `Tank40_Inventory`, `Pulio_*`, `Brutus_Wrecker_*`, `Golima_*`, `_Deprecated_Dory_*`).
+  Внешний вид и топливные баки при этом не трогаются;
 * `Cost` можно поменять сразу: `--cost 800`;
 * мод-паки в `Paks/` и `~mods/` перекрывают друг друга: если стоит
   `AAAA_DataTableFramework_99_P.pak` (композитная таблица запчастей), наш

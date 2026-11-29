@@ -109,6 +109,11 @@ REFERENCE_ROWS = {
 }
 BOX_COST, BOX_MASS = 500, 10.0
 
+#: Any row whose name contains this is an inventory container (the two Utility
+#: Boxes, the small one, Tanko 40, the wrecker/cab inventories, ...).  ``--all``
+#: patches every one of them instead of only the two Utility Boxes.
+INVENTORY_MARK = "inventory"
+
 #: Windows (in bytes from the reference) that are searched for the slot count.
 FROM_COST = (-96, 600)
 FROM_END = (-600, 0)
@@ -383,6 +388,11 @@ def box_rows(table: Table) -> list[Row]:
     return [found[name] for name in wanted if name in found]
 
 
+def inventory_rows(table: Table) -> list[Row]:
+    """Every row that is an inventory container, in table order."""
+    return [row for row in table.rows if INVENTORY_MARK in normalise(row.name)]
+
+
 def holds_boxes(table: Table) -> bool:
     return len(box_rows(table)) == len(BOX_ROWS)
 
@@ -441,8 +451,12 @@ def detect_frame(table: Table) -> tuple[str, int]:
     )
 
 
-def describe(table: Table, frame: tuple[str, int] | None) -> str:
-    """Compact report: the boxes, every published row, and a pass/fail tally.
+def describe(
+    table: Table,
+    frame: tuple[str, int] | None,
+    targets: Sequence[Row] | None = None,
+) -> str:
+    """Compact report: the patched rows, every published row, and a tally.
 
     The master table has 900+ rows; printing all of them buries the answer, so
     only the rows that matter are listed and everything else is summarised.
@@ -450,7 +464,7 @@ def describe(table: Table, frame: tuple[str, int] | None) -> str:
     lines = [f"  {table.name}: {len(table.rows)} rows, NumSlots at "
              f"end-{abs(frame[1]) if frame else '?'}"]
     good = bad = 0
-    for row in box_rows(table):
+    for row in (targets if targets is not None else box_rows(table)):
         lines.append(f"    {row.name:36} slots={frame_value(row, frame)}"
                      f"  <- patched by this mod")
     for row, published in reference_rows(table):
@@ -476,21 +490,31 @@ def patch_table(
     frame: tuple[str, int],
     slots: int,
     cost: int | None = None,
+    targets: Sequence[Row] | None = None,
 ) -> tuple[bytes, PatchResult]:
-    """Set ``NumSlots`` on both boxes.  The row size never changes."""
+    """Set ``NumSlots`` on the target rows.  The table size never changes.
+
+    ``targets`` defaults to the two Utility Boxes; pass ``inventory_rows(table)``
+    to raise every container row at once.  Slots are written only where the
+    count actually differs, and the result is read back before it is returned.
+    """
     if not SLOT_MIN < slots <= SLOT_MAX:
         raise PatchError(f"{slots} slots is outside the supported range "
                          f"({SLOT_MIN + 1}..{SLOT_MAX})")
-    targets = box_rows(table)
-    if len(targets) != len(BOX_ROWS):
-        raise PatchError(
-            f"table has {len(targets)} of the {len(BOX_ROWS)} box rows; "
-            "refusing to guess"
-        )
+    if targets is None:
+        targets = box_rows(table)
+        if len(targets) != len(BOX_ROWS):
+            raise PatchError(
+                f"table has {len(targets)} of the {len(BOX_ROWS)} box rows; "
+                "refusing to guess"
+            )
+    targets = list(targets)
+    if not targets:
+        raise PatchError("no rows to patch in this table")
     data = bytearray(table.data)
     patched: list[int] = []
     changed = 0
-    for row, wanted in zip(targets, BOX_ROWS):
+    for row in targets:
         local = len(row) - abs(frame[1])
         absolute = row.start + local
         before = struct.unpack_from("<i", data, absolute)[0]
@@ -507,10 +531,12 @@ def patch_table(
     out = bytes(data)
     if len(out) != len(table.data):
         raise PatchError("internal error: the table changed size")
-    for row in box_rows(Table(table.path, table.uasset, out,
-                              split_rows(out, table.uasset))):
-        if frame_value(row, frame) != slots:
-            raise PatchError("the patched bytes do not read back; nothing written")
+    check = Table(table.path, table.uasset, out, split_rows(out, table.uasset))
+    for row in targets:
+        reread = check.rows[row.index]
+        if frame_value(reread, frame) != slots:
+            raise PatchError(
+                f"{row.name} does not read back {slots}; nothing written")
     return out, PatchResult(patched, changed, len(table.data), len(out))
 
 
@@ -606,6 +632,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="find the Motor Town install yourself (Steam libraries)")
     parser.add_argument("--slots", type=int, default=20, help="slots per box (default 20)")
     parser.add_argument("--cost", type=int, default=None, help="override the box price")
+    parser.add_argument("--all", action="store_true", dest="all_boxes",
+                        help="raise every inventory container (all 13 rows), "
+                             "not just Utility Box A/B")
     parser.add_argument("--out", default="UtilityBox_P.pak", help="output pak path")
     parser.add_argument("--work", default=None, help="staging directory")
     parser.add_argument("--version", default="V11", help="pak version (default V11)")
@@ -669,11 +698,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         found = ", ".join(f"{row.name}={frame_value(row, frame)}"
                           for row, _slots in reference_rows(table)[:4])
         print(f"  {table.name}: NumSlots at {position} (proved by {found})")
+        targets = inventory_rows(table) if args.all_boxes else box_rows(table)
         if args.report:
-            print(describe(table, frame))
+            print(describe(table, frame, targets))
             continue
         try:
-            data, result = patch_table(table, frame, args.slots, cost=args.cost)
+            data, result = patch_table(table, frame, args.slots, cost=args.cost,
+                                       targets=targets)
         except PatchError as error:
             print(f"  {table.name}: {error}", file=sys.stderr)
             failures += 1
