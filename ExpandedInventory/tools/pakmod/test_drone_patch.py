@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Checks for drone_patch.py against synthetic drone blueprints.
 
-The real files are not in the repo (they are the game's own assets), so the
-tests build a byte-for-byte lookalike of the flight block: the 1e8 / 3.6e6
-sentinel pair, then the five live values, then the trailing sentinels that
-Falcon1 and Crane1 carry.
+The game's own assets are not in the repo, so the tests build files shaped
+exactly like the real ones: a prefix, then the drone's float64 array, then a
+bytecode epilogue.
 
 Run:  py -3 test_drone_patch.py
 """
@@ -29,109 +28,93 @@ def check(ok: bool, what: str) -> None:
         FAILURES.append(what)
 
 
-def make_blueprint(path: str, values: list[float], tail: bytes = b"") -> None:
-    """A file shaped like Sparrow1.uexp: prefix, block, epilogue.
-
-    The sibling ``.uasset`` is written too -- the game loads the pair, and
-    shipping a lone ``.uexp`` is what crashed the first build.
-    """
+def make_blueprint(path: str, drone: str) -> None:
+    """A file shaped like the real one, carrying the vanilla array."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    body = (b"\x02\x0a\x40\x03\x00\x06\x01\x02\x03\x03"
+            + D.signature(D.VANILLA[drone])
+            + b"\xe7\xff\xff\xff\xfc\x83\x2a\x9e")
+    with open(path, "wb") as handle:
+        handle.write(body)
+    # The .uasset half is required; shipping only .uexp crashes the game.
     with open(path[:-5] + ".uasset", "wb") as handle:
         handle.write(b"\x00" * 32)
-    body = struct.pack("<d", D.UNLIMITED) + struct.pack("<d", D.SENTINEL_B)
-    body += b"".join(struct.pack("<d", value) for value in values)
-    body += tail
-    with open(path, "wb") as handle:
-        handle.write(b"\x03\x00\x06\x01\x02\x03\x05\x00\x00\x00" + body
-                     + b"\xe7\xff\xff\xff\xfc\x83\x2a\x9e")
 
 
-def read_block(path: str) -> list[float]:
+def read_array(path: str, drone: str, expect: list[float]) -> list[float] | None:
     data = open(path, "rb").read()
-    first, count = D.locate_block(data)
-    return D.read_doubles(data, first, count)
-
-
-SAMPLES = {
-    # name: (values after the sentinel pair, trailing bytes)
-    "Sparrow1": ([2.0, 250.0, 1e8, 1e8], b"\x00" * 8),
-    "Falcon1": ([4.0, 3000.0, 800.0, 200.0, 45.0, 1e8, 1e8], b"\x00" * 8),
-    "Crane1": ([2.0, 2000.0, 600.0, 150.0, 1e8, 1e8], b"\x00" * 8),
-}
+    first = data.find(D.signature(expect))
+    if first < 0:
+        return None
+    return [struct.unpack_from("<d", data, first + 8 * index)[0]
+            for index in range(len(expect))]
 
 
 def main() -> int:
     print("drone patch checks")
 
     root = tempfile.mkdtemp(prefix="mtdrone-")
-    for name, (values, tail) in SAMPLES.items():
-        make_blueprint(os.path.join(root, name, f"{name}.uexp"), values, tail)
+    for drone in D.VANILLA:
+        make_blueprint(os.path.join(root, drone, f"{drone}.uexp"), drone)
 
-    # --- locate_block finds the same place every time -------------------
-    for name in SAMPLES:
-        path = os.path.join(root, name, f"{name}.uexp")
-        first, count = D.locate_block(open(path, "rb").read())
-        check(count == 2 + len(SAMPLES[name][0]),
-              f"{name}: block holds {count} values")
+    # --- the vanilla signature is found exactly once --------------------
+    for drone in D.VANILLA:
+        path = os.path.join(root, drone, f"{drone}.uexp")
+        data = open(path, "rb").read()
+        check(D.locate(data, drone) >= 0, f"{drone}: vanilla array located")
 
-    # --- the anchor is the sentinel pair, not the opcode ----------------
-    check(D.UNLIMITED == 1e8 and D.SENTINEL_B == 3.6e6,
-          "sentinel values are 1e8 and 3.6e6")
+    # --- the file keeps its length, so no bytecode shifts ---------------
+    sizes = {drone: os.path.getsize(os.path.join(root, drone, f"{drone}.uexp"))
+             for drone in D.VANILLA}
+    for drone in D.VANILLA:
+        D.patch_drone(os.path.join(root, drone, f"{drone}.uexp"), drone, False)
+    for drone in D.VANILLA:
+        path = os.path.join(root, drone, f"{drone}.uexp")
+        check(os.path.getsize(path) == sizes[drone],
+              f"{drone}: length unchanged ({sizes[drone]} B)")
 
-    # --- patching leaves the speed slots alone --------------------------
-    before = {name: read_block(os.path.join(root, name, f"{name}.uexp"))
-              for name in SAMPLES}
-    for name in SAMPLES:
-        D.patch_drone(os.path.join(root, name, f"{name}.uexp"),
-                      minutes=600.0, distance=1e8, height=10000.0,
-                      dry_run=False)
-    after = {name: read_block(os.path.join(root, name, f"{name}.uexp"))
-             for name in SAMPLES}
+    # --- only range and time move; handling stays vanilla ---------------
+    for drone in D.VANILLA:
+        path = os.path.join(root, drone, f"{drone}.uexp")
+        after = read_array(path, drone, D.target_values(drone))
+        vanilla = D.VANILLA[drone]
+        check(after is not None, f"{drone}: patched array found")
+        if after is None:
+            continue
+        check(after[D.SLOT_TIME] == D.NEW_TIME_S,
+              f"{drone}: flight time is 10 h")
+        check(after[2:] == vanilla[2:],
+              f"{drone}: handling slots still vanilla")
+        if drone in D.RANGE_DRONES:
+            check(after[D.SLOT_RANGE] == D.NEW_RANGE_CM,
+                  f"{drone}: range is 50 km")
+        else:
+            check(after[D.SLOT_RANGE] == vanilla[D.SLOT_RANGE],
+                  f"{drone}: range slot untouched (layout differs)")
 
-    for name in SAMPLES:
-        old, new = before[name], after[name]
-        check(new[0] == old[0] and new[1] == old[1],
-              f"{name}: speed slots untouched")
-        check(new[2] == 36000.0, f"{name}: flight time 10 h")
-        check(new[3] == 1e8, f"{name}: max distance unlimited")
-        check(new[4] == 10000.0, f"{name}: max height 10000")
+    # --- a huge sentinel is never used ----------------------------------
+    for drone in D.VANILLA:
+        check(all(abs(value) < 1e7 for value in D.target_values(drone)),
+              f"{drone}: no absurd value in the patched array")
 
-    # --- file size never changes, so a repack stays valid ---------------
-    for name in SAMPLES:
-        path = os.path.join(root, name, f"{name}.uexp")
-        values, tail = SAMPLES[name]
-        expected = (10                      # prefix before the block
-                    + 8 * (2 + len(values)) # sentinel pair + live values
-                    + len(tail)             # trailing bytes
-                    + 8)                    # epilogue
-        check(os.path.getsize(path) == expected,
-              f"{name}: size still {expected} bytes")
-
-    # --- a file without the sentinel pair is refused --------------------
+    # --- an already-modded file is refused, not guessed at --------------
     odd = os.path.join(root, "Broken", "Broken.uexp")
     os.makedirs(os.path.dirname(odd), exist_ok=True)
     open(odd, "wb").write(b"\x00" * 64)
     try:
-        D.locate_block(open(odd, "rb").read())
-        check(False, "block without sentinels is refused")
+        D.locate(open(odd, "rb").read(), "Sparrow1")
+        check(False, "unrecognised array is refused")
     except D.PatchError:
-        check(True, "block without sentinels is refused")
+        check(True, "unrecognised array is refused")
 
     # --- dry run writes nothing ----------------------------------------
-    path = os.path.join(root, "Sparrow1", "Sparrow1.uexp")
+    # A fresh copy: the ones above are already patched, and a patched file is
+    # deliberately refused.
+    path = os.path.join(root, "Crane1", "Crane1.uexp")
+    make_blueprint(path, "Crane1")
     fingerprint = open(path, "rb").read()
-    D.patch_drone(path, minutes=1.0, distance=5.0, height=5.0, dry_run=True)
+    D.patch_drone(path, "Crane1", True)
     check(open(path, "rb").read() == fingerprint, "dry run leaves the file alone")
-
-    # --- speed is never patched over the sentinel pair -----------------
-    # Slots 0 and 1 are the 1e8 / 3.6e6 sentinels, which is exactly why the
-    # community mod breaks handling: writing a speed there destroys them.
-    D.patch_drone(path, minutes=600.0, distance=1e8, height=10000.0,
-                  dry_run=False)
-    first, count = D.locate_block(open(path, "rb").read())
-    values = D.read_doubles(open(path, "rb").read(), first, count)
-    check(values[0] == D.UNLIMITED and values[1] == D.SENTINEL_B,
-          "sentinel pair survives a patch")
 
     print()
     if FAILURES:
