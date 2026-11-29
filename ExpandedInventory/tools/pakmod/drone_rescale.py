@@ -63,8 +63,29 @@ def find_pairs(data: bytes) -> list[int]:
     return found
 
 
+#: The blueprint-level speed cap, stored as a **float32** (not float64) and
+#: paired with a ``32.0`` right before it.  3333.583 cm/s works out to
+#: 120.009 km/h -- a round 120 in the units the game was authored in.  The
+#: stored float32 is 54 59 50 45, so the value to search for is the one that
+#: survives the round trip, not the decimal that was typed.
+SPEED_CAP = struct.unpack("<f", struct.pack("<f", 3333.583))[0]
+SPEED_FLAG = 32.0
+
+
+def find_speeds(data: bytes) -> list[int]:
+    """Offsets of the float32 speed cap, in file order."""
+    needle = struct.pack("<f", SPEED_CAP)
+    found: list[int] = []
+    position = data.find(needle)
+    while position >= 0:
+        found.append(position)
+        position = data.find(needle, position + 1)
+    return found
+
+
 def rescale(data: bytearray, distance: float, minutes: float,
-            dry_run: bool) -> list[tuple[int, float, float]]:
+            speed_kmh: float | None, dry_run: bool
+            ) -> list[tuple[int, float, float]]:
     """(offset, before, after) for every value changed."""
     changes: list[tuple[int, float, float]] = []
 
@@ -73,6 +94,14 @@ def rescale(data: bytearray, distance: float, minutes: float,
         changes.append((offset, before, distance))
         if not dry_run:
             struct.pack_into("<d", data, offset, distance)
+
+    if speed_kmh is not None:
+        for offset in find_speeds(bytes(data)):
+            before = struct.unpack_from("<f", data, offset)[0]
+            after = speed_kmh / 0.036          # km/h -> cm/s
+            changes.append((offset, before, after))
+            if not dry_run:
+                struct.pack_into("<f", data, offset, after)
 
     needle = struct.pack("<d", SENTINEL_TIME)
     position = data.find(needle)
@@ -104,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="ceiling in km; defaults to --distance-km")
     parser.add_argument("--minutes", type=float, default=600.0,
                         help="flight time in minutes (default 600 = 10 h)")
+    parser.add_argument("--speed-kmh", type=float, default=None,
+                        help="top speed in km/h (default: leave vanilla)")
     args = parser.parse_args(argv)
 
     if not os.path.isdir(args.src):
@@ -141,7 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         data = bytearray(open(target, "rb").read())
         original_len = len(data)
         try:
-            changes = rescale(data, distance, args.minutes, args.dry_run)
+            changes = rescale(data, distance, args.minutes,
+                              args.speed_kmh, args.dry_run)
         except RescaleError as error:
             print(f"error: {drone}: {error}", file=sys.stderr)
             failures += 1
@@ -151,8 +183,10 @@ def main(argv: list[str] | None = None) -> int:
         if not changes:
             print("   no sentinels found")
         for offset, before, after in changes:
-            note = ""
-            if before == SENTINEL_TIME:
+            if abs(before - SPEED_CAP) < 0.01:
+                note = (f"  speed {before * 0.036:g} km/h"
+                        f" -> {after * 0.036:g} km/h")
+            elif before == SENTINEL_TIME:
                 note = f"  time {before / 3600:g} h -> {after / 3600:g} h"
             else:
                 note = (f"  distance {before / 100_000:g} km"

@@ -129,8 +129,13 @@ py -3 build_pak.py build/drones Z_DronesUnlimited_P.pak --content-only
 
 ```bash
 py -3 drone_rescale.py --src build/mod_drones --out build/drones \
-    --distance-km 25 --height-km 10 --minutes 600
+    --distance-km 10000 --minutes 6000 --speed-kmh 150
 ```
+
+**Скорость — отдельное поле, и оно `float32`, а не `float64`.** Лежит в блоке
+байткода перед массивом, рядом с меткой `32.0`, и равно `3333.583` см/с
+(ровно 120 км/ч). Пересчёт: `км/ч × 27.7778 = см/с`. Если писать это значение
+как `float64`, поиск ничего не найдёт — тип другой.
 
 `1e8` заменяется везде, где встречается, поэтому заодно уходит и скачок
 скоростей. Время (`3.6e6` = 1000 ч) заменяется отдельно.
@@ -139,7 +144,8 @@ py -3 drone_rescale.py --src build/mod_drones --out build/drones \
 читает name-таблицу из `.uasset`, значения — из `.uexp`. Пак только с `.uexp`
 роняет игру на загрузке.
 
-Готовый пак: `../../releases/Z_DronesUnlimited_P.pak` (13 185 B, 6 файлов).
+Готовый пак: `../../releases/Z_DronesMax_P.pak` (13 185 B, 6 файлов):
+10 000 км, 100 часов, 150 км/ч.
 
 ## Разобрать usmap
 
